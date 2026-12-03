@@ -1015,6 +1015,131 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+    // PP-158B.16c: batch selection. No database mutation until the user confirms.
+    private val batchReceiptUris = mutableStateOf<List<Uri>>(emptyList())
+    private val batchReceiptBusy = mutableStateOf(false)
+    private val batchReceiptResult = mutableStateOf<String?>(null)
+    private val receiptFileLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            if (uris.isNotEmpty()) {
+                batchReceiptUris.value = uris.distinct()
+                batchReceiptResult.value = null
+            }
+        }
+
+    private suspend fun readBatchReceipt(uri: Uri): Pair<ParsedReceipt, String> {
+        val mime = contentResolver.getType(uri).orEmpty().lowercase(Locale.ROOT)
+        val filename = contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0).orEmpty() else "" }.orEmpty().lowercase(Locale.ROOT)
+        return when {
+            mime == "application/pdf" || filename.endsWith(".pdf") -> {
+                val text = withContext(Dispatchers.IO) { readPdfText(uri) }
+                require(text.isNotBlank()) { "PDF contains no readable text" }
+                ReceiptParser.parse(text) to text
+            }
+            mime.startsWith("image/") || listOf(".jpg", ".jpeg", ".png", ".webp").any { filename.endsWith(it) } -> {
+                val image = com.google.mlkit.vision.common.InputImage.fromFilePath(this@MainActivity, uri)
+                val recognizer = com.google.mlkit.vision.text.TextRecognition.getClient(
+                    com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS)
+                try {
+                    val result = kotlinx.coroutines.suspendCancellableCoroutine<com.google.mlkit.vision.text.Text> { continuation ->
+                        recognizer.process(image)
+                            .addOnSuccessListener { if (continuation.isActive) continuation.resume(it, null) }
+                            .addOnFailureListener { if (continuation.isActive) continuation.resumeWith(Result.failure(it)) }
+                    }
+                    val parsed = com.example.myapplication.data.OcrReceiptInterpreter.parse(result)
+                        ?: error("No readable receipt items")
+                    parsed to com.example.myapplication.data.OcrReceiptInterpreter.normalise(result)
+                } finally { recognizer.close() }
+            }
+            else -> error("Unsupported file type")
+        }
+    }
+
+    // Conservative batch mode: incomplete/uncertain receipts are held aside, never guessed.
+    // Historical purchases contribute to analytics but do NOT add stock to current inventory.
+    private fun importReceiptBatch(uris: List<Uri>) {
+        if (batchReceiptBusy.value || uris.isEmpty()) return
+        batchReceiptBusy.value = true
+        lifecycleScope.launch {
+            var imported = 0
+            var duplicates = 0
+            var held = 0
+            val reasons = mutableListOf<String>()
+            val seenFingerprints = mutableSetOf<String>()
+            val today = LocalDate.now()
+            for ((index, uri) in uris.withIndex()) {
+                try {
+                    val (parsed, raw) = readBatchReceipt(uri)
+                    val fingerprint = generateReceiptFingerprint(raw)
+                    if (!seenFingerprints.add(fingerprint) || database.receiptDao().getReceiptByFingerprint(fingerprint) != null) {
+                        duplicates++; continue
+                    }
+                    val date = parseReceiptDateForSorting(parsed.receiptDate)
+                    val total = parsed.totalAmount
+                    val items = parsed.structuredItems
+                    if (date == null || date.isAfter(today) || total == null || !total.isFinite() || total < 0.0 ||
+                        parsed.storeName.isBlank() || items.isEmpty() || items.any { it.name.isBlank() ||
+                            (it.totalPrice != null && (!it.totalPrice.isFinite() || it.totalPrice < 0.0)) }) {
+                        held++; reasons.add("Receipt ${index + 1}: missing or questionable data"); continue
+                    }
+                    // Same-number checks are advisory unless retailer and date also match.
+                    val existingNumber = parsed.receiptNumber?.takeIf { it.isNotBlank() }
+                        ?.let { database.receiptDao().getReceiptByNumber(it) }
+                    if (existingNumber != null && existingNumber.storeName.equals(parsed.storeName, true) &&
+                        existingNumber.receiptDate == date.format(receiptDisplayFormatter)) {
+                        duplicates++; continue
+                    }
+                    val existing = database.receiptDao().getAllReceipts()
+                    val sameTransaction = existing.any { old ->
+                        old.storeName.orEmpty().substringBefore(' ').equals(parsed.storeName.substringBefore(' '), true) &&
+                        old.receiptDate == date.format(receiptDisplayFormatter) &&
+                        old.totalAmount != null && kotlin.math.abs(old.totalAmount - total) < 0.005 &&
+                        old.itemCount == items.size
+                    }
+                    if (sameTransaction) {
+                        // Ambiguous cross-format match: hold for review, do not discard.
+                        held++; reasons.add("Receipt ${index + 1}: possible cross-format duplicate"); continue
+                    }
+                    // Each receipt is committed atomically. Recheck fingerprint inside the transaction.
+                    val saved = database.withTransaction {
+                        if (database.receiptDao().getReceiptByFingerprint(fingerprint) != null) false
+                        else {
+                            val id = database.receiptDao().insertReceipt(ReceiptEntity(
+                                storeName = parsed.storeName,
+                                receiptDate = date.format(receiptDisplayFormatter),
+                                totalAmount = total,
+                                rawText = raw,
+                                receiptNumber = parsed.receiptNumber,
+                                fingerprint = fingerprint,
+                                itemCount = parsed.itemCount ?: items.size,
+                                receiptSource = parsed.receiptSource ?: "IN_STORE"
+                            ))
+                            database.receiptItemDao().insertAll(items.map { item ->
+                                ReceiptItemEntity(
+                                    receiptId = id, retailer = parsed.storeName,
+                                    receiptDate = date.format(receiptDisplayFormatter),
+                                    productName = item.name, quantity = item.quantity,
+                                    unit = item.unit, unitPrice = item.unitPrice, totalPrice = item.totalPrice
+                                )
+                            })
+                            true
+                        }
+                    }
+                    if (saved) imported++ else duplicates++
+                } catch (e: Exception) {
+                    held++
+                    reasons.add("Receipt ${index + 1}: ${e.message ?: "processing failed"}")
+                    Log.e("PantryPalBatch", "Receipt ${index + 1} failed", e)
+                }
+            }
+            batchReceiptBusy.value = false
+            batchReceiptUris.value = emptyList()
+            batchReceiptResult.value = "$imported imported · $duplicates duplicates skipped · $held need attention" +
+                if (reasons.isEmpty()) "" else "\n\n" + reasons.take(12).joinToString("\n")
+        }
+    }
+
     private val importReceiptLauncher =
         registerForActivityResult(
             ActivityResultContracts.GetContent()
@@ -4324,8 +4449,23 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.height(8.dp)
                 )
 
-                summary.retailerSpend.forEach {
-                        retailer ->
+                // PP-158B.16a: group retailer aliases for reporting without
+                // rewriting historical receipts or losing branch names.
+                val consolidatedRetailerSpend = summary.retailerSpend
+                    .groupBy { entry ->
+                        val raw = entry.retailer.trim()
+                        when {
+                            raw.equals("Coles", ignoreCase = true) ||
+                                raw.startsWith("Coles ", ignoreCase = true) -> "Coles"
+                            raw.equals("Woolworths", ignoreCase = true) ||
+                                raw.startsWith("Woolworths ", ignoreCase = true) -> "Woolworths"
+                            else -> raw.ifBlank { "Unknown retailer" }
+                        }
+                    }
+                    .map { (name, entries) -> name to entries.sumOf { it.amount } }
+                    .sortedByDescending { it.second }
+
+                consolidatedRetailerSpend.forEach { retailer ->
 
                     Surface(
                         modifier =
@@ -4347,7 +4487,7 @@ class MainActivity : ComponentActivity() {
 
                             Text(
                                 text =
-                                    retailer.retailer,
+                                    retailer.first,
                                 style =
                                     MaterialTheme.typography
                                         .bodyLarge,
@@ -4359,7 +4499,7 @@ class MainActivity : ComponentActivity() {
 
                             Text(
                                 text =
-                                    "$${"%.2f".format(retailer.amount)}",
+                                    "$${"%.2f".format(retailer.second)}",
                                 style =
                                     MaterialTheme.typography
                                         .bodyLarge,
@@ -4979,6 +5119,28 @@ class MainActivity : ComponentActivity() {
             )
         }
 
+        if (batchReceiptUris.value.isNotEmpty()) {
+            val selected = batchReceiptUris.value
+            AlertDialog(
+                onDismissRequest = { if (!batchReceiptBusy.value) batchReceiptUris.value = emptyList() },
+                title = { Text("Import ${selected.size} receipts?") },
+                text = { Text(if (selected.size > 5)
+                    "PantryPal will import valid receipts automatically, skip exact duplicates, and hold uncertain receipts for attention. Historical receipts will update spending analytics, not current inventory."
+                    else "Automatic import is available. For individual review, cancel and import each receipt separately. Duplicate and quality checks remain active.") },
+                confirmButton = { Button(onClick = { importReceiptBatch(selected) }, enabled = !batchReceiptBusy.value) {
+                    Text(if (batchReceiptBusy.value) "Importing…" else "Import receipts")
+                } },
+                dismissButton = { TextButton(onClick = { batchReceiptUris.value = emptyList() }, enabled = !batchReceiptBusy.value) { Text("Cancel") } }
+            )
+        }
+        if (batchReceiptResult.value != null) {
+            AlertDialog(
+                onDismissRequest = { batchReceiptResult.value = null },
+                title = { Text("Batch import results") },
+                text = { Text(batchReceiptResult.value.orEmpty()) },
+                confirmButton = { TextButton(onClick = { batchReceiptResult.value = null }) { Text("Done") } }
+            )
+        }
         if (showReceiptImportOptions) {
 
                 AlertDialog(
@@ -5002,67 +5164,29 @@ class MainActivity : ComponentActivity() {
 
                             Button(
                                 onClick = {
-
                                     showReceiptImportOptions = false
-
                                     launchReceiptDocumentScanner()
                                 },
-
-                                  modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("📷  Scan Paper Receipt")
-                            }
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("📷  Scan Paper Receipt") }
 
                             Button(
                                 onClick = {
-
                                     showReceiptImportOptions = false
+                                    receiptFileLauncher.launch(arrayOf("application/pdf", "image/*"))
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("📄  Import Receipt Files") }
 
-                                    receiptImageLauncher.launch(
-                                        "image/*"
+                            Button(
+                                onClick = {
+                                    showReceiptImportOptions = false
+                                    colesStagingLauncher.launch(
+                                        Intent(this@MainActivity, ColesCaptureFeasibilityActivity::class.java)
                                     )
                                 },
                                 modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("🖼  Import Receipt Image")
-                            }
-
-
-                            // PP-158B: isolated, read-only browser feasibility test.
-                            Button(
-                                onClick = {
-                                    showReceiptImportOptions = false
-                                    colesStagingLauncher.launch(Intent(this@MainActivity, ColesCaptureFeasibilityActivity::class.java))
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("🛒 Open Coles Order (Test)")
-                            }
-
-                            Button(
-                                onClick = {
-                                    showReceiptImportOptions = false
-                                    richOrderLauncher.launch("*/*")
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("🛒 Coles Rich Order Preview")
-                            }
-
-
-                            Button(
-                                onClick = {
-
-                                    showReceiptImportOptions = false
-
-                                    importReceiptLauncher.launch(
-                                        "application/pdf"
-                                    )
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("📄  Import Receipt PDF")
-                            }
+                            ) { Text("🛒  Import Coles Orders") }
                         }
                     },
 
