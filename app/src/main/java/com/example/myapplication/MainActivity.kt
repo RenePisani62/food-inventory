@@ -4102,6 +4102,18 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun AnalyticsScreen() {
 
+        var detailTitle by remember { mutableStateOf<String?>(null) }
+        var detailRows by remember { mutableStateOf<List<String>>(emptyList()) }
+        var detailReceipts by remember { mutableStateOf<List<ReceiptEntity>>(emptyList()) }
+        var detailItems by remember { mutableStateOf<List<ReceiptItemEntity>>(emptyList()) }
+        fun retailerGroup(value: String?): String {
+            val raw = value.orEmpty().trim()
+            return when {
+                raw.equals("Coles", true) || raw.startsWith("Coles ", true) -> "Coles"
+                raw.equals("Woolworths", true) || raw.startsWith("Woolworths ", true) -> "Woolworths"
+                else -> raw.ifBlank { "Unknown retailer" }
+            }
+        }
         var selectedPeriod by remember {
             mutableStateOf(
                 AnalyticsPeriod.ALL_TIME
@@ -4142,6 +4154,8 @@ class MainActivity : ComponentActivity() {
                     .receiptItemDao()
                     .getAllItems()
 
+            detailReceipts = receipts
+            detailItems = receiptItems.filter { isMerchandise(it.productName) }
             analyticsSummary =
                 AnalyticsCalculator.calculate(
                     receipts = receipts,
@@ -4150,9 +4164,38 @@ class MainActivity : ComponentActivity() {
                 )
         }
 
+        fun showDetails(title: String, matches: List<ReceiptEntity>, productName: String? = null) {
+            val eligible = matches.filter { receipt ->
+                AnalyticsCalculator.calculate(listOf(receipt), detailItems.filter { it.receiptId == receipt.id.toLong() }, selectedPeriod).receiptCount > 0
+            }
+            val ids = eligible.map { it.id.toLong() }.toSet()
+            val items = detailItems.filter { it.receiptId in ids }
+            val result = AnalyticsCalculator.calculate(eligible, items, selectedPeriod)
+            detailRows = if (productName == null) {
+                listOf("Total: $${"%.2f".format(result.totalSpend)}", "Receipts: ${eligible.size}",
+                    "Average receipt: $${"%.2f".format(if (eligible.isEmpty()) 0.0 else result.totalSpend / eligible.size)}") +
+                    eligible.sortedByDescending { AnalyticsCalculator.parseReceiptDate(it.receiptDate) }.map { r ->
+                        val amount = r.totalAmount ?: items.filter { it.receiptId == r.id.toLong() }.mapNotNull { it.totalPrice }.takeIf { it.isNotEmpty() }?.sum()
+                        "${r.receiptDate ?: "Unknown date"} · ${r.storeName.orEmpty()} · ${amount?.let { "$${"%.2f".format(it)}" } ?: "Unknown total"}"
+                    }
+            } else {
+                items.filter { it.productName.trim().equals(productName.trim(), true) }
+                    .sortedByDescending { AnalyticsCalculator.parseReceiptDate(it.receiptDate) }.map { item ->
+                        "${item.receiptDate.orEmpty()} · ${item.retailer}\nQuantity: ${item.quantity ?: "Unknown"} ${item.unit.orEmpty()} · Unit price: ${item.unitPrice?.let { "$${"%.2f".format(it)}" } ?: "Unknown"} · Total: ${item.totalPrice?.let { "$${"%.2f".format(it)}" } ?: "Unknown"}"
+                    }
+            }
+            detailTitle = title
+        }
+        detailTitle?.let { title ->
+            AlertDialog(onDismissRequest = { detailTitle = null }, title = { Text(title) },
+                text = { Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+                    detailRows.forEach { Text(it, modifier = Modifier.padding(vertical = 8.dp)) }
+                } }, confirmButton = { TextButton(onClick = { detailTitle = null }) { Text("Close") } })
+        }
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .safeDrawingPadding()
                 .verticalScroll(
                     rememberScrollState()
                 )
@@ -4473,7 +4516,7 @@ class MainActivity : ComponentActivity() {
 
                     Surface(
                         modifier =
-                            Modifier.fillMaxWidth(),
+                            Modifier.fillMaxWidth().clickable { showDetails(retailer.first, detailReceipts.filter { retailerGroup(it.storeName) == retailer.first }) },
                         shape =
                             RoundedCornerShape(16.dp),
                         color =
@@ -4543,7 +4586,7 @@ class MainActivity : ComponentActivity() {
 
                         Surface(
                             modifier =
-                                Modifier.fillMaxWidth(),
+                                Modifier.fillMaxWidth().clickable { showDetails(product.productName, detailReceipts, product.productName) },
                             shape =
                                 RoundedCornerShape(16.dp),
                             color =
@@ -4646,7 +4689,7 @@ class MainActivity : ComponentActivity() {
                             )
 
                         Surface(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().clickable { showDetails(monthLabel, detailReceipts.filter { r -> AnalyticsCalculator.parseReceiptDate(r.receiptDate)?.let { it.year == month.year && it.monthValue == month.month } == true }) },
                             shape = RoundedCornerShape(16.dp),
                             color =
                                 MaterialTheme.colorScheme.surfaceVariant

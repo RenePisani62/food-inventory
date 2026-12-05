@@ -58,26 +58,6 @@ object AnalyticsCalculator {
                     null
             }
 
-           // From here
-
-           receipts.forEach { receipt ->
-
-               val parsedDate =
-                   parseReceiptDate(
-                       receipt.receiptDate
-                   )
-
-               android.util.Log.e(
-                   "PantryPalAnalytics",
-                   "ID=${receipt.id} | " +
-                           "store=${receipt.storeName} | " +
-                           "rawDate='${receipt.receiptDate}' | " +
-                           "parsedDate=$parsedDate | " +
-                           "total=${receipt.totalAmount}"
-               )
-           }
-           // To here
-
         val filteredReceipts =
             receipts.filter { receipt ->
 
@@ -297,7 +277,7 @@ object AnalyticsCalculator {
            )
     }
 
-    private fun parseReceiptDate(
+    fun parseReceiptDate(
         value: String?
     ): LocalDate? {
 
