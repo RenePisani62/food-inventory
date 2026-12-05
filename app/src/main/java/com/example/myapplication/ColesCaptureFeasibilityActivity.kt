@@ -24,7 +24,7 @@ import android.widget.FrameLayout
 import org.json.JSONObject
 import org.json.JSONTokener
 
-/** PP-158B.4: quantity-anchored read-only extraction diagnostic. */
+/** Captures completed Coles orders for review before import. */
 class ColesCaptureFeasibilityActivity : Activity() {
     private lateinit var browser: WebView
     private lateinit var status: TextView
@@ -38,12 +38,12 @@ class ColesCaptureFeasibilityActivity : Activity() {
         super.onCreate(savedInstanceState)
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         status = TextView(this).apply {
-            text = "Open a completed order, then tap Check. Quantity-anchored diagnostic; no order data is saved."
+            text = "Open a completed order, then tap Review order."
             setTextColor(Color.BLACK)
             textSize = 13f
             setPadding(16, 12, 16, 12)
         }
-        val check = Button(this).apply { text = "Validate Coles order (read only)" }
+        val check = Button(this).apply { text = "Review order" }
         val reset = Button(this).apply { text = "Reset login (only if needed)" }
         val orders = Button(this).apply { text = "Go to Coles Orders" }
         browser = WebView(this).apply {
@@ -76,7 +76,7 @@ class ColesCaptureFeasibilityActivity : Activity() {
                     if (request?.isForMainFrame == true) {
                         val code = error?.errorCode
                         Log.w(logTag, "Main-frame error code=$code host=${request.url.host.orEmpty()}")
-                        status.text = "Page loading error ($code). Check Android Studio Logcat: $logTag."
+                        status.text = "Unable to load Coles. Check your connection and try again."
                     }
                     super.onReceivedError(view, request, error)
                 }
@@ -170,16 +170,9 @@ class ColesCaptureFeasibilityActivity : Activity() {
   // Prefer the first date-like value following When, regardless of whether
   // Coles splits weekday, day, month and time across text nodes.
   var when=nearLabel('When',datePattern,6);
-  var whenDiagnostic=null;
   var whenIx=findLabel('When');
-  if(whenIx<0)whenDiagnostic='When label not found';
   if(whenIx>=0){
     var nearby=lines.slice(whenIx+1,Math.min(lines.length,whenIx+8));
-    // Bounded, date-only diagnostic; never include arbitrary account data.
-    whenDiagnostic=nearby.map(function(v){
-      var found=v.match(/(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|\d{1,2}:\d{2}\s*(?:AM|PM)?|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b|\b\d{1,2}\b)/gi);
-      return found?found.join(' '):'';
-    }).filter(Boolean).slice(0,4).join(' | ')||'No date-like text nearby';
     if(!when){
       var joined=nearby.slice(0,4).join(' ');
       var flexible=joined.match(/(?:(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\s+)?\d{1,2}\s+[A-Za-z]{3,9}(?:\s+\d{4})?\s*,?\s*\d{1,2}:\d{2}\s*(?:AM|PM)/i);
@@ -189,13 +182,11 @@ class ColesCaptureFeasibilityActivity : Activity() {
   // PP-158B.8e: inspect DOM adjacent to the visible "When" label.
   // Report only date-shaped matches and structural information, not arbitrary
   // nearby text (which could contain private account information).
-  var whenDomDiagnostic='When element not found';
   var candidates=Array.from(document.querySelectorAll('span,div,p,dt,dd,strong,b,label,h2,h3,h4'))
     .filter(function(el){
       return el.children.length===0 && (el.textContent||'').trim().toLowerCase()==='when';
     }).slice(0,5);
   if(candidates.length){
-    var probes=[];
     candidates.forEach(function(el){
       var nodes=[el.nextElementSibling,el.parentElement&&el.parentElement.nextElementSibling,
         el.parentElement&&el.parentElement.parentElement,
@@ -205,10 +196,8 @@ class ColesCaptureFeasibilityActivity : Activity() {
         var value=(node.innerText||node.textContent||'').trim().slice(0,500);
         var dateMatch=value.match(/(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)?\s*\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*(?:\s+\d{4})?\s*,?\s*\d{1,2}:\d{2}\s*(?:AM|PM)/i);
         if(dateMatch && !when)when=dateMatch[0].trim();
-        probes.push(node.tagName.toLowerCase()+':'+value.length+'chars'+(dateMatch?':date found':':no date'));
       });
     });
-    whenDomDiagnostic='When nodes '+candidates.length+'; '+probes.slice(0,8).join(' | ');
   }
   // Store must be in the Order summary area, not an arbitrary Coles product.
   var store=null, summaryIx=findLabel('Order summary');
@@ -233,24 +222,45 @@ class ColesCaptureFeasibilityActivity : Activity() {
       if(count)expectedCount=Number(count[1]);
     }
   }
-  return JSON.stringify({receiptId:receiptId,orderDate:when,whenDiagnostic:whenDiagnostic,whenDomDiagnostic:whenDomDiagnostic,storeName:store,expectedCount:expectedCount,characters:text.length,images:document.images.length,
+  var totals=[];
+  lines.forEach(function(line,i){
+    var inline=line.match(/^(?:order total|total paid|total order cost|total)\s*:?\s*\$\s*([\d,]+\.\d{2})$/i);
+    var adjacent=/^(?:order total|total paid|total order cost|total)\s*:?$/i.test(line) && i+1<lines.length ? lines[i+1].match(moneyRe):null;
+    var m=inline||adjacent;
+    if(m)totals.push(Number(m[1].replace(/,/g,'')));
+  });
+  var officialTotal=totals.length && totals.every(function(v){return v===totals[0];})?totals[0]:null;
+  return JSON.stringify({officialTotal:officialTotal,receiptId:receiptId,orderDate:when,storeName:store,expectedCount:expectedCount,
     items:items,rejectedLabels:rejected,unpriced:unpriced,pricedTotal:Math.round(sum*100)/100});
 })()"""
             // Expand the order's collapsed item section before inspecting the DOM.
             // This interacts only with the currently displayed Coles page.
             val expandJs = """(function(){
-              var nodes=Array.from(document.querySelectorAll('button,a,[role="button"]'));
-              var match=nodes.find(function(n){return /^(view all items|show all items)$/i.test((n.innerText||n.textContent||'').trim());});
-              if(match){match.click();return 'expanded';}
+              var nodes=Array.from(document.querySelectorAll('button,a,[role="button"],span,div'));
+              function visible(n){return n.getClientRects().length && getComputedStyle(n).visibility!=='hidden';}
+              function label(n){return ((n.innerText||n.getAttribute('aria-label')||'').replace(/\s+/g,' ').trim());}
+              var re=/^(?:view|show|see|load)\s+(?:all|more|\d+)(?:\s+\d+)?(?:\s+more)?\s+(?:items|products)(?:\s*\(\d+\))?\s*[›⌄▼]?$/i;
+              var matches=nodes.filter(function(n){return visible(n)&&re.test(label(n));});
+              var match=matches.find(function(n){return n.matches('button,a,[role="button"]');})||matches[matches.length-1];
+              if(match){var target=match.closest('button,a,[role="button"]')||match;if(target.disabled||target.getAttribute('aria-disabled')==='true')return 'waiting';target.scrollIntoView({block:'center'});target.click();return 'expanded';}
               return 'not-found';
             })()"""
-            browser.evaluateJavascript(expandJs) { expansion ->
-                status.text = if (expansion.contains("expanded"))
-                    "Expanding all items; checking order…" else
-                    "Checking visible order items (no expansion link detected)…"
-                browser.postDelayed({
-                    if (isFinishing || isDestroyed) return@postDelayed
-                    browser.evaluateJavascript(js) { encoded ->
+            check.isEnabled = false
+            val originalUrl = browser.url
+            var previous = ""
+            var stable = 0
+            fun poll(attempt: Int) {
+                if (isFinishing || isDestroyed) return
+                if (browser.url != originalUrl) { check.isEnabled = true; status.text = "Order page changed. Try again."; return }
+                browser.evaluateJavascript(js) { encoded ->
+                    if (encoded == previous) stable++ else stable = 0
+                    previous = encoded
+                    if (attempt < 8 || (stable < 3 && attempt < 24)) {
+                        browser.postDelayed({ poll(attempt + 1) }, 500L)
+                        return@evaluateJavascript
+                    }
+                    check.isEnabled = true
+                    if (stable < 3) { status.text = "Order is still loading. Try again."; return@evaluateJavascript }
                 try {
                     val decoded = JSONTokener(encoded).nextValue() as String
                     val data = JSONObject(decoded)
@@ -258,21 +268,21 @@ class ColesCaptureFeasibilityActivity : Activity() {
                         status.text = data.optString("error")
                     } else {
                         val candidates = data.getJSONArray("items")
+                        if (candidates.length() == 0) {
+                            status.text = "No product lines captured. Expand the order and retry."
+                            return@evaluateJavascript
+                        }
                         latestValidatedItems = candidates.toString()
                         latestOrderMetadata = JSONObject().apply {
                             put("receiptId", data.optString("receiptId", ""))
                             put("storeName", data.optString("storeName", ""))
+                            put("officialTotal", data.opt("officialTotal") ?: JSONObject.NULL)
                             put("expectedCount", data.optInt("expectedCount", -1))
                             put("orderDate", data.optString("orderDate", ""))
                             put("pageUrl", browser.url.orEmpty().take(500))
                         }.toString()
                         val summary = StringBuilder().apply {
-                            append("${candidates.length()} product entries | ${data.optInt("characters")} characters | ${data.optInt("images")} images\n")
-                            append("Rejected quantity/weight labels: ${data.optInt("rejectedLabels")} | Prices needing review: ${data.optInt("unpriced")}\n")
-                            append("Receipt ID: " + data.optString("receiptId").ifBlank { "Not identified" } + " | When: " + (data.optString("orderDate").takeUnless { it.isBlank() || it == "null" } ?: "Not identified") + "\n")
-                            append("Store: " + data.optString("storeName").ifBlank { "Not identified" } + " | Expected items: " + data.optInt("expectedCount", -1).let { if (it < 0) "Unknown" else it.toString() } + "\n")
-                            append("Tentative sum: $" + String.format(java.util.Locale.US, "%.2f", data.optDouble("pricedTotal")) + "\n")
-                            append("NOT an invoice reconciliation. Compare each row and the invoice total.\n")
+                            append("Check the products and total before importing.\n")
                             for (i in 0 until candidates.length()) {
                                 val item = candidates.getJSONObject(i)
                                 append("\n${i + 1}. ${item.optString("name")}")
@@ -283,7 +293,7 @@ class ColesCaptureFeasibilityActivity : Activity() {
                                 append("\n")
                             }
                         }
-                        status.text = "Found ${candidates.length()} quantity-anchored entries. Review all rows and totals."
+                        status.text = "Found ${candidates.length()} products. Review your order."
                         // Custom dialog: only the item list scrolls; actions stay visible.
                         val dialog = Dialog(this@ColesCaptureFeasibilityActivity)
                         val density = resources.displayMetrics.density
@@ -294,7 +304,7 @@ class ColesCaptureFeasibilityActivity : Activity() {
                             setPadding(dp(16), dp(14), dp(16), dp(12))
                         }
                         val title = TextView(this@ColesCaptureFeasibilityActivity).apply {
-                            text = "Coles order preview — read only"
+                            text = "Coles order preview"
                             textSize = 19f
                             setTextColor(Color.BLACK)
                         }
@@ -325,7 +335,7 @@ class ColesCaptureFeasibilityActivity : Activity() {
                             setOnClickListener { dialog.dismiss() }
                         }
                         val stage = Button(this@ColesCaptureFeasibilityActivity).apply {
-                            text = "Stage in PantryPal"
+                            text = "Review in PantryPal"
                             isAllCaps = false
                             setOnClickListener {
                                 val payload = latestValidatedItems ?: return@setOnClickListener
@@ -349,8 +359,28 @@ class ColesCaptureFeasibilityActivity : Activity() {
                     status.text = "Page inspection unavailable. No import performed."
                 }
                     }
-                }, 1100L)
             }
+            // Recheck after every expansion, including multi-stage "View more items".
+            var quietChecks = 0
+            fun expandNext(attempt: Int) {
+                if (isFinishing || isDestroyed) return
+                if (browser.url != originalUrl || attempt >= 30) {
+                    check.isEnabled = true
+                    status.text = "Expansion did not finish. Expand all items manually and retry."
+                    return
+                }
+                browser.evaluateJavascript(expandJs) { result ->
+                    when (result) {
+                        "\"expanded\"" -> { quietChecks = 0 }
+                        "\"not-found\"" -> quietChecks++
+                        else -> quietChecks = 0
+                    }
+                    status.text = "Loading all order items…"
+                    if (quietChecks >= 3) poll(0)
+                    else browser.postDelayed({ expandNext(attempt + 1) }, 1500L)
+                }
+            }
+            expandNext(0)
         }
         reset.setOnClickListener {
             browser.stopLoading()

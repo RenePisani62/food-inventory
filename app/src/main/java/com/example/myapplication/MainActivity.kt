@@ -524,6 +524,9 @@ class MainActivity : ComponentActivity() {
     private val colesOrderId = mutableStateOf<String?>(null)
     private val colesOrderDate = mutableStateOf<String?>(null)
     private val colesStoreName = mutableStateOf<String?>(null)
+    private val colesOfficialTotal = mutableStateOf<Double?>(null)
+    private val colesManualTotal = mutableStateOf("")
+    private val colesQuantityConfirmed = mutableStateOf(false)
     private val colesExpectedCount = mutableStateOf<Int?>(null)
     private val colesDuplicateStatus = mutableStateOf("Not checked")
     private val colesDuplicateHigh = mutableStateOf(false)
@@ -556,6 +559,9 @@ class MainActivity : ComponentActivity() {
                     colesOrderId.value = extractedId
                     colesOrderDate.value = extractedDate
                     colesStoreName.value = meta?.optString("storeName")?.trim()?.takeIf { it.isNotBlank() && it != "null" }
+                    colesManualTotal.value = ""
+                    colesQuantityConfirmed.value = false
+                    colesOfficialTotal.value = meta?.optDouble("officialTotal")?.takeIf { it.isFinite() && it >= 0 }
                     colesExpectedCount.value = meta?.optInt("expectedCount", -1)?.takeIf { it >= 0 }
                     colesDuplicateStatus.value = "Checking existing receipts…"
                     colesDuplicateHigh.value = false
@@ -752,6 +758,9 @@ class MainActivity : ComponentActivity() {
         colesOrderId.value = null
         colesOrderDate.value = null
         colesStoreName.value = null
+        colesOfficialTotal.value = null
+        colesManualTotal.value = ""
+        colesQuantityConfirmed.value = false
         colesExpectedCount.value = null
         colesDuplicateStatus.value = "Not checked"
         colesDuplicateHigh.value = false
@@ -759,12 +768,32 @@ class MainActivity : ComponentActivity() {
         colesDuplicateCheckReady.value = false
     }
 
+    private fun colesCapturedUnits(): Double = colesStagingItems.value.sumOf {
+        if (it.unit == "kg") 1.0 else it.quantity ?: 0.0
+    }
+
+    private fun colesReferenceTotal(): Double? = colesOfficialTotal.value
+        ?: colesManualTotal.value.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
+
+    private fun colesValidationReason(): String? {
+        val rows = colesStagingItems.value
+        val expected = colesExpectedCount.value ?: return "Coles item count unavailable."
+        if (rows.isEmpty() || rows.any { it.quantity == null || it.quantity <= 0 || it.price == null || it.name.isBlank() }) return "Missing or invalid product details."
+        val official = colesReferenceTotal() ?: return "Confirm the order total shown by Coles."
+        if (kotlin.math.abs(rows.sumOf { it.price ?: 0.0 } - official) >= 0.005) return "Captured prices do not match the official total."
+        val difference = kotlin.math.abs(colesCapturedUnits() - expected)
+        if (expected == rows.size || difference < 0.001 || (difference <= 1.001 && colesQuantityConfirmed.value)) return null
+        return "Captured quantity differs from the reported count by " + String.format(Locale.US, "%.2f", difference) + ". Check all quantities."
+    }
+
+    private fun colesExtractionValid(): Boolean = colesValidationReason() == null
+
     private fun openColesImportReview() {
         lifecycleScope.launch {
         val staged = colesStagingItems.value
         val date = colesStagedDate()
         if (!colesDuplicateCheckReady.value || colesDuplicateHigh.value || date == null ||
-            staged.isEmpty() || colesExpectedCount.value != staged.size ||
+            !colesExtractionValid() ||
             staged.any { it.name.isBlank() || it.quantity == null || it.price == null } ||
             colesStoreName.value.isNullOrBlank()) {
             Toast.makeText(this@MainActivity, "Order cannot be imported: review date, products or duplicate check.", Toast.LENGTH_LONG).show()
@@ -867,12 +896,14 @@ class MainActivity : ComponentActivity() {
                         !checked -> "Checking receipt"
                         high -> "Receipt already imported"
                         possible -> "Possible duplicate"
+                        !colesExtractionValid() -> "Order needs attention"
                         else -> "Ready to review"
                     }
                     val statusMessage = when {
                         !checked -> "Please wait while PantryPal checks your saved receipts."
                         high -> "This purchase appears to be saved in PantryPal already. To prevent duplicate entries, it cannot be imported again."
                         possible -> "This receipt resembles a saved purchase. Please check the details before choosing to continue."
+                        !colesExtractionValid() -> colesValidationReason() ?: "Check order details."
                         else -> "No matching saved receipt was detected. Review the products before confirming an import."
                     }
                     Text(statusTitle, style = MaterialTheme.typography.titleMedium,
@@ -883,10 +914,29 @@ class MainActivity : ComponentActivity() {
                             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
                     val expected = colesExpectedCount.value
-                    if (expected != null && expected != staged.size) {
-                        Text("Product count needs review: expected $expected, found ${staged.size}.",
-                            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    val units = colesCapturedUnits()
+                    Text("Reported items: ${expected ?: "Unknown"} · Product lines: ${staged.size} · Captured units: ${String.format(Locale.US, "%.2f", units)}",
+                        style = MaterialTheme.typography.bodySmall)
+                    if (colesOfficialTotal.value == null && checked && !high) {
+                        OutlinedTextField(value = colesManualTotal.value, onValueChange = {
+                            colesManualTotal.value = it
+                        }, label = { Text("Official Coles total ($)") }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.fillMaxWidth())
+                        Text("Enter the final order total from Coles to verify this receipt.", style = MaterialTheme.typography.bodySmall)
                     }
+                    val reference = colesReferenceTotal()
+                    Text(if (reference == null) "Official total not verified" else
+                        "Reference total: $" + String.format(Locale.US, "%.2f", reference) +
+                        if (kotlin.math.abs(sum - reference) < 0.005) " — matched" else " — mismatch",
+                        style = MaterialTheme.typography.bodySmall)
+                    if (checked && !high && expected != null && expected != staged.size && kotlin.math.abs(units - expected) in 0.001..1.001) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = colesQuantityConfirmed.value, onCheckedChange = { colesQuantityConfirmed.value = it })
+                            Text("I checked all product lines and confirm the minor quantity difference.", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+
                 }
             }
             Spacer(modifier = Modifier.height(8.dp))
@@ -896,6 +946,12 @@ class MainActivity : ComponentActivity() {
             if (showAssessmentDetails) {
                 Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Reported items: ${colesExpectedCount.value ?: "Unknown"}")
+                    Text("Captured units: ${String.format(Locale.US, "%.2f", colesCapturedUnits())}")
+                    Text("Product lines: ${staged.size}")
+                    Text("Calculated total: $" + String.format(Locale.US, "%.2f", sum))
+                    Text("Official total: " + (colesReferenceTotal()?.let { "$" + String.format(Locale.US, "%.2f", it) } ?: "Not verified"))
+                    Text("Validation: " + (colesValidationReason() ?: "Passed"))
                     Text("Coles receipt ID: ${colesOrderId.value ?: "Not identified"}",
                         style = MaterialTheme.typography.bodySmall)
                     Text("Duplicate assessment: ${colesDuplicateStatus.value}",
@@ -903,8 +959,6 @@ class MainActivity : ComponentActivity() {
                     colesPossibleDuplicates.value.forEach {
                         Text(it, style = MaterialTheme.typography.bodySmall)
                     }
-                    Text("The evidence score is not a probability. Product identity scoring remains reserved pending validation.",
-                        style = MaterialTheme.typography.bodySmall)
                     if (mismatchDetails.isNotEmpty()) {
                         OutlinedButton(onClick = { showMismatchReport = true }) {
                             Text("View full discrepancy report")
@@ -929,7 +983,8 @@ class MainActivity : ComponentActivity() {
                         OutlinedTextField(
                             value = nameText, onValueChange = { value ->
                                 nameText = value
-                                if (value.isNotBlank() && value.length <= 200)
+                                colesQuantityConfirmed.value = false
+                                if (value.length <= 200)
                                     colesStagingItems.value = colesStagingItems.value.toMutableList().also {
                                         it[index] = it[index].copy(name = value.trim())
                                     }
@@ -941,6 +996,7 @@ class MainActivity : ComponentActivity() {
                             OutlinedTextField(
                                 value = qtyText, onValueChange = { value ->
                                     qtyText = value
+                                colesQuantityConfirmed.value = false
                                     val parsed = value.toDoubleOrNull()
                                     colesStagingItems.value = colesStagingItems.value.toMutableList().also {
                                         it[index] = it[index].copy(quantity = parsed?.takeIf { n -> n.isFinite() && n > 0 })
@@ -953,6 +1009,7 @@ class MainActivity : ComponentActivity() {
                             OutlinedTextField(
                                 value = priceText, onValueChange = { value ->
                                     priceText = value
+                                    colesQuantityConfirmed.value = false
                                     val parsed = value.toDoubleOrNull()
                                     colesStagingItems.value = colesStagingItems.value.toMutableList().also {
                                         it[index] = it[index].copy(price = parsed?.takeIf { n -> n.isFinite() && n >= 0 })
@@ -974,7 +1031,7 @@ class MainActivity : ComponentActivity() {
                 }, modifier = Modifier.weight(1f)) { Text("Decline / Home") }
                 Button(onClick = { openColesImportReview() },
                     enabled = colesDuplicateCheckReady.value && !colesDuplicateHigh.value &&
-                        !colesDuplicatePossible.value && colesStagedDate() != null && missingPrices == 0,
+                        !colesDuplicatePossible.value && colesStagedDate() != null && missingPrices == 0 && colesExtractionValid(),
                     modifier = Modifier.weight(1f)) { Text("Review import") }
             }
             if (colesDuplicatePossible.value) {
@@ -983,7 +1040,7 @@ class MainActivity : ComponentActivity() {
                     Checkbox(checked = allowPossible, onCheckedChange = { allowPossible = it })
                     Text("I have checked this possible duplicate and want to review import", style = MaterialTheme.typography.bodySmall)
                 }
-                Button(onClick = { openColesImportReview() }, enabled = allowPossible && colesDuplicateCheckReady.value,
+                Button(onClick = { openColesImportReview() }, enabled = allowPossible && colesDuplicateCheckReady.value && colesExtractionValid(),
                     modifier = Modifier.fillMaxWidth()) { Text("Continue with warning") }
             }
             if (!colesDuplicateCheckReady.value) Text("Duplicate check unavailable or pending — import disabled", style = MaterialTheme.typography.labelSmall)
@@ -1019,6 +1076,30 @@ class MainActivity : ComponentActivity() {
     private val batchReceiptUris = mutableStateOf<List<Uri>>(emptyList())
     private val batchReceiptBusy = mutableStateOf(false)
     private val batchReceiptResult = mutableStateOf<String?>(null)
+    private val batchReceiptDetails = mutableStateOf<List<String>>(emptyList())
+    private val recentReceiptIds = mutableStateOf<Set<Int>>(emptySet())
+    private val recentReceiptTime = mutableLongStateOf(0L)
+    private val recentOnly = mutableStateOf(false)
+
+    private fun isNewReceipt(id: Int): Boolean = id in recentReceiptIds.value &&
+        System.currentTimeMillis() - recentReceiptTime.longValue in 0L..604800000L
+
+    private fun recordRecentReceipts(ids: Set<Int>) {
+        if (ids.isEmpty()) return
+        recentReceiptIds.value = ids
+        recentReceiptTime.longValue = System.currentTimeMillis()
+        prefs.edit().putStringSet("recent_receipt_ids", ids.map { it.toString() }.toSet())
+            .putLong("recent_receipt_time", recentReceiptTime.longValue).apply()
+    }
+
+    private fun receiptFilename(uri: Uri): String = runCatching {
+        contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null }
+    }.getOrNull() ?: "Receipt file"
+
+    private fun isMerchandise(name: String): Boolean =
+        com.example.myapplication.data.ReceiptLineQuality.isMerchandise(name)
+
     private val receiptFileLauncher =
         registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             if (uris.isNotEmpty()) {
@@ -1066,44 +1147,46 @@ class MainActivity : ComponentActivity() {
             var duplicates = 0
             var held = 0
             val reasons = mutableListOf<String>()
-            val seenFingerprints = mutableSetOf<String>()
+            val savedIds = mutableSetOf<Int>()
             val today = LocalDate.now()
             for ((index, uri) in uris.withIndex()) {
+                val filename = receiptFilename(uri)
                 try {
                     val (parsed, raw) = readBatchReceipt(uri)
                     val fingerprint = generateReceiptFingerprint(raw)
-                    if (!seenFingerprints.add(fingerprint) || database.receiptDao().getReceiptByFingerprint(fingerprint) != null) {
-                        duplicates++; continue
+                    val fingerprintMatch = database.receiptDao().getReceiptByFingerprint(fingerprint)
+                    if (fingerprintMatch != null) {
+                        duplicates++; reasons.add("$filename: duplicate of receipt #${fingerprintMatch.id} (matching content)"); continue
                     }
                     val date = parseReceiptDateForSorting(parsed.receiptDate)
                     val total = parsed.totalAmount
-                    val items = parsed.structuredItems
+                    val items = parsed.structuredItems.filter { isMerchandise(it.name) }
                     if (date == null || date.isAfter(today) || total == null || !total.isFinite() || total < 0.0 ||
                         parsed.storeName.isBlank() || items.isEmpty() || items.any { it.name.isBlank() ||
                             (it.totalPrice != null && (!it.totalPrice.isFinite() || it.totalPrice < 0.0)) }) {
-                        held++; reasons.add("Receipt ${index + 1}: missing or questionable data"); continue
+                        held++; reasons.add("$filename: missing or questionable data"); continue
                     }
                     // Same-number checks are advisory unless retailer and date also match.
                     val existingNumber = parsed.receiptNumber?.takeIf { it.isNotBlank() }
                         ?.let { database.receiptDao().getReceiptByNumber(it) }
                     if (existingNumber != null && existingNumber.storeName.equals(parsed.storeName, true) &&
                         existingNumber.receiptDate == date.format(receiptDisplayFormatter)) {
-                        duplicates++; continue
+                        duplicates++; reasons.add("$filename: duplicate of receipt #${existingNumber.id} (receipt number, retailer and date)"); continue
                     }
                     val existing = database.receiptDao().getAllReceipts()
-                    val sameTransaction = existing.any { old ->
+                    val sameTransaction = existing.firstOrNull { old ->
                         old.storeName.orEmpty().substringBefore(' ').equals(parsed.storeName.substringBefore(' '), true) &&
                         old.receiptDate == date.format(receiptDisplayFormatter) &&
                         old.totalAmount != null && kotlin.math.abs(old.totalAmount - total) < 0.005 &&
-                        old.itemCount == items.size
+                        old.itemCount == parsed.structuredItems.size
                     }
-                    if (sameTransaction) {
+                    if (sameTransaction != null) {
                         // Ambiguous cross-format match: hold for review, do not discard.
-                        held++; reasons.add("Receipt ${index + 1}: possible cross-format duplicate"); continue
+                        held++; reasons.add("$filename: possible duplicate of receipt #${sameTransaction.id} (retailer, date, total and item count)"); continue
                     }
                     // Each receipt is committed atomically. Recheck fingerprint inside the transaction.
                     val saved = database.withTransaction {
-                        if (database.receiptDao().getReceiptByFingerprint(fingerprint) != null) false
+                        if (database.receiptDao().getReceiptByFingerprint(fingerprint) != null) null
                         else {
                             val id = database.receiptDao().insertReceipt(ReceiptEntity(
                                 storeName = parsed.storeName,
@@ -1123,20 +1206,29 @@ class MainActivity : ComponentActivity() {
                                     unit = item.unit, unitPrice = item.unitPrice, totalPrice = item.totalPrice
                                 )
                             })
-                            true
+                            id
                         }
                     }
-                    if (saved) imported++ else duplicates++
+                    if (saved != null) {
+                        imported++; savedIds.add(saved.toInt())
+                        recordRecentReceipts(savedIds.toSet())
+                    } else {
+                        duplicates++
+                        val match = database.receiptDao().getReceiptByFingerprint(fingerprint)
+                        reasons.add("$filename: duplicate of receipt #${match?.id ?: "unknown"} (matching content)")
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     held++
-                    reasons.add("Receipt ${index + 1}: ${e.message ?: "processing failed"}")
+                    reasons.add("$filename: ${e.message ?: "processing failed"}")
                     Log.e("PantryPalBatch", "Receipt ${index + 1} failed", e)
                 }
             }
             batchReceiptBusy.value = false
             batchReceiptUris.value = emptyList()
-            batchReceiptResult.value = "$imported imported · $duplicates duplicates skipped · $held need attention" +
-                if (reasons.isEmpty()) "" else "\n\n" + reasons.take(12).joinToString("\n")
+            batchReceiptDetails.value = reasons.toList()
+            batchReceiptResult.value = "$imported imported · $duplicates duplicates skipped · $held need attention"
         }
     }
 
@@ -1232,7 +1324,7 @@ class MainActivity : ComponentActivity() {
                 // ============================================================
 
                 importedItemsForReview.value =
-                    parsedReceipt.structuredItems.map { item ->
+                    parsedReceipt.structuredItems.filter { isMerchandise(it.name) }.map { item ->
 
                         ImportReviewItem(
                             productName = resolvedReviewName(parsedReceipt.storeName, item.name),
@@ -2398,7 +2490,7 @@ class MainActivity : ComponentActivity() {
                                             parsedReceipt.receiptSource ?: "IN_STORE"
                                     )
 
-                                val reviewedItems = importedItemsForReview.value
+                                val reviewedItems = importedItemsForReview.value.filter { isMerchandise(it.productName) && isMerchandise(it.originalDescription) }
 
                                 val receiptId = database.withTransaction {
                                 val receiptId =
@@ -2522,6 +2614,7 @@ class MainActivity : ComponentActivity() {
                                     receiptId
                                 }
                                 lastImportedReceiptId.longValue = receiptId
+                                recordRecentReceipts(setOf(receiptId.toInt()))
 
                                 // PP-156B: learn only confirmed manual name corrections.
                                 // Do not modify historical receipt items or the contribution ledger.
@@ -2828,6 +2921,7 @@ class MainActivity : ComponentActivity() {
                         importedItemsForReview.value =
                             parsedReceipt
                                 .structuredItems
+                                .filter { isMerchandise(it.name) }
                                 .map { receiptItem ->
 
                                     val category =
@@ -3033,6 +3127,8 @@ class MainActivity : ComponentActivity() {
 
 
         prefs = getSharedPreferences("pantrypal_prefs", MODE_PRIVATE)
+        recentReceiptIds.value = prefs.getStringSet("recent_receipt_ids", emptySet()).orEmpty().mapNotNull { it.toIntOrNull() }.toSet()
+        recentReceiptTime.longValue = prefs.getLong("recent_receipt_time", 0L)
 
         selectedCategory.value =
             prefs.getString("category", "Fresh vegetables") ?: "Fresh vegetables"
@@ -4141,7 +4237,7 @@ class MainActivity : ComponentActivity() {
             analyticsSummary =
                 AnalyticsCalculator.calculate(
                     receipts = receipts,
-                    receiptItems = receiptItems,
+                    receiptItems = receiptItems.filter { isMerchandise(it.productName) },
                     period = selectedPeriod
                 )
         }
@@ -4816,7 +4912,7 @@ class MainActivity : ComponentActivity() {
                                     .receiptItemDao()
                                     .getPriceHistory(
                                         searchTerm
-                                    )
+                                    ).filter { isMerchandise(it.productName) }
 
                             priceTrendHasSearched = true
                         }
@@ -5113,7 +5209,7 @@ class MainActivity : ComponentActivity() {
             richOrderPreview.value?.let { preview ->
             AlertDialog(
                 onDismissRequest = { richOrderPreview.value = null },
-                title = { Text("Coles order preview (PP-158A)") },
+                title = { Text("Coles order preview") },
                 text = { androidx.compose.foundation.layout.Column(modifier = Modifier.verticalScroll(rememberScrollState())) { Text(preview) } },
                 confirmButton = { TextButton(onClick = { richOrderPreview.value = null }) { Text("Close") } }
             )
@@ -5137,8 +5233,25 @@ class MainActivity : ComponentActivity() {
             AlertDialog(
                 onDismissRequest = { batchReceiptResult.value = null },
                 title = { Text("Batch import results") },
-                text = { Text(batchReceiptResult.value.orEmpty()) },
-                confirmButton = { TextButton(onClick = { batchReceiptResult.value = null }) { Text("Done") } }
+                text = {
+                    var showDetails by remember { mutableStateOf(false) }
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Text(batchReceiptResult.value.orEmpty())
+                        if (batchReceiptDetails.value.isNotEmpty()) {
+                            TextButton(onClick = { showDetails = !showDetails }) { Text(if (showDetails) "Hide details" else "View details") }
+                            if (showDetails) batchReceiptDetails.value.forEach { Text(it, modifier = Modifier.padding(vertical = 4.dp)) }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { batchReceiptResult.value = null }) { Text("Done") } },
+                dismissButton = {
+                    if (!batchReceiptResult.value.orEmpty().startsWith("0 imported")) {
+                        TextButton(onClick = {
+                            batchReceiptResult.value = null
+                            lifecycleScope.launch { refreshReceipts(); recentOnly.value = true; navigateTo("RECEIPTS") }
+                        }) { Text("View Imported Receipts") }
+                    }
+                }
             )
         }
         if (showReceiptImportOptions) {
@@ -7115,7 +7228,8 @@ class MainActivity : ComponentActivity() {
             LocalDate.now().minusYears(1)
 
         val activeReceipts =
-            receiptItems.value.filter { receipt ->
+            if (recentOnly.value) receiptItems.value.filter { isNewReceipt(it.id) }.sortedByDescending { it.createdAt }
+            else receiptItems.value.filter { receipt ->
 
                 val receiptDate =
                     parseReceiptDateForSorting(
@@ -7277,9 +7391,12 @@ class MainActivity : ComponentActivity() {
             )
 
 
+            Button(onClick = { recentOnly.value = !recentOnly.value }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (recentOnly.value) "Show all active receipts" else "Recently imported")
+            }
             if (activeReceipts.isEmpty()) {
 
-                Text("No active receipts.")
+                Text(if (recentOnly.value) "No recently imported receipts." else "No active receipts.")
 
             } else {
 
@@ -7314,10 +7431,11 @@ class MainActivity : ComponentActivity() {
                                     .receiptItemDao()
                                     .getItemsForReceipt(
                                         receipt.id.toLong()
-                                    )
+                                    ).filter { isMerchandise(it.productName) }
                         }
 
                         ReceiptCard(
+                            isNew = isNewReceipt(receipt.id),
                             receipt = receipt,
                             receiptProducts = storedReceiptProducts,
                             theme = theme,
@@ -7711,10 +7829,11 @@ class MainActivity : ComponentActivity() {
                                 .receiptItemDao()
                                 .getItemsForReceipt(
                                     receipt.id.toLong()
-                                )
+                                ).filter { isMerchandise(it.productName) }
                     }
 
                     ReceiptCard(
+                            isNew = isNewReceipt(receipt.id),
                         receipt = receipt,
                         receiptProducts =
                             storedReceiptProducts,
@@ -8054,7 +8173,7 @@ class MainActivity : ComponentActivity() {
                         priceHistoryResults.value =
                             database
                                 .receiptItemDao()
-                                .getPriceHistory(searchTerm)
+                                .getPriceHistory(searchTerm).filter { isMerchandise(it.productName) }
                         priceHistoryHasSearched.value = true
 
                     }
@@ -8515,17 +8634,6 @@ class MainActivity : ComponentActivity() {
             database
                 .productCategoryPreferenceDao()
                 .getPreference(productKey)
-
-// PP-155 TEMPORARY CATEGORY DIAGNOSTIC
-        if (productName.contains("ZYMIL", ignoreCase = true)) {
-            Log.d(
-                "PantryPalCategory",
-                "Product=$productName | " +
-                        "preferenceKey=$productKey | " +
-                        "savedCategory=${learnedPreference?.category} | " +
-                        "resolverCategory=${HouseholdCategoryResolver.resolve(productName)}"
-            )
-        }
 
         if (learnedPreference != null) {
 

@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Card
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -43,7 +45,8 @@ fun ReceiptCard(
     onDelete: () -> Unit,
     selectionMode: Boolean,
     selected: Boolean,
-    onSelectionChange: (Boolean) -> Unit
+    onSelectionChange: (Boolean) -> Unit,
+    isNew: Boolean = false
 ) {
 
     // ============================================================
@@ -136,7 +139,13 @@ fun ReceiptCard(
             // RECEIPT CARD - RETAILER
             // ====================================================
 
-            Text(
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    modifier = Modifier.weight(1f),
                 text =
                     receipt.storeName
                         ?.takeIf { it.isNotBlank() }
@@ -144,6 +153,21 @@ fun ReceiptCard(
                 style = MaterialTheme.typography.headlineSmall,
                 color = theme.headerColor
             )
+                if (isNew) {
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ) {
+                        Text(
+                            text = "NEW",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
 
             Spacer(
                 modifier = Modifier.height(8.dp)
