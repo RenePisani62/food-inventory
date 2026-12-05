@@ -1,6 +1,9 @@
 package com.example.myapplication
 
 import android.graphics.Bitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.graphics.toArgb
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
@@ -25,6 +28,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -32,6 +36,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.room.withTransaction
 import androidx.lifecycle.lifecycleScope
 import com.example.myapplication.data.AppDatabase
@@ -3665,375 +3670,158 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private data class SpendPoint(val retailer: String, val date: LocalDate, val amount: Double, val count: Int)
+
     @Composable
-    private fun MonthlySpendChart(
-        monthlySpend: List<MonthlySpend>
-    ) {
-
-        if (monthlySpend.isEmpty()) {
-            return
+    private fun SpendingGraph(receipts: List<ReceiptEntity>, items: List<ReceiptItemEntity>, period: AnalyticsPeriod) {
+        var expanded by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+        var grouping by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Monthly") }
+        var retailer by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("All retailers") }
+        var selected by remember { mutableStateOf<SpendPoint?>(null) }
+        val today = LocalDate.now()
+        val start = when(period) {
+            AnalyticsPeriod.LAST_30_DAYS -> today.minusDays(30)
+            AnalyticsPeriod.LAST_3_MONTHS -> today.minusMonths(3)
+            AnalyticsPeriod.LAST_6_MONTHS -> today.minusMonths(6)
+            AnalyticsPeriod.LAST_12_MONTHS -> today.minusMonths(12)
+            AnalyticsPeriod.ALL_TIME -> null
         }
-
-        val sortedMonths =
-            monthlySpend.sortedWith(
-                compareBy<MonthlySpend> {
-                    it.year
-                }.thenBy {
-                    it.month
+        val rows = remember(receipts, items, period, today) {
+            val byId = items.groupBy { it.receiptId }
+            receipts.mapNotNull { r ->
+                val date = AnalyticsCalculator.parseReceiptDate(r.receiptDate) ?: return@mapNotNull null
+                if (start != null && (date.isBefore(start) || date.isAfter(today))) return@mapNotNull null
+                val amount = r.totalAmount ?: byId[r.id.toLong()]?.mapNotNull { it.totalPrice }?.takeIf { it.isNotEmpty() }?.sum() ?: return@mapNotNull null
+                if (!amount.isFinite()) return@mapNotNull null
+                val name = r.storeName.orEmpty().trim()
+                val group = when {
+                    name.equals("Coles", true) || name.startsWith("Coles ", true) -> "Coles"
+                    name.equals("Woolworths", true) || name.startsWith("Woolworths ", true) -> "Woolworths"
+                    else -> name.ifBlank { "Unknown retailer" }
                 }
-            )
-
-        val minSpend =
-            sortedMonths.minOf {
-                it.amount
-            }
-
-        val maxSpend =
-            sortedMonths.maxOf {
-                it.amount
-            }
-
-        val spendRange =
-            (maxSpend - minSpend)
-                .takeIf { it > 0.0 }
-                ?: 1.0
-
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant
-        ) {
-
-            Column(
-                modifier = Modifier.padding(16.dp)
-            ) {
-
-                Text(
-                    text = "Monthly spending trend",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-
-                Spacer(
-                    modifier = Modifier.height(4.dp)
-                )
-
-                Text(
-                    text =
-                        "$${"%.2f".format(minSpend)} – " +
-                                "$${"%.2f".format(maxSpend)}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Spacer(
-                    modifier = Modifier.height(12.dp)
-                )
-
-                val lineColor =
-                    MaterialTheme.colorScheme.primary
-
-                val axisColor =
-                    MaterialTheme.colorScheme.onSurfaceVariant
-
-                val gridColor =
-                    MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                        alpha = 0.25f
-                    )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-
-                    Column(
-                        modifier = Modifier.height(220.dp),
-                        verticalArrangement =
-                            Arrangement.SpaceBetween
-                    ) {
-
-                        Text(
-                            text =
-                                "$${"%.2f".format(maxSpend)}",
-                            style =
-                                MaterialTheme.typography.bodySmall
-                        )
-
-                        Text(
-                            text =
-                                "$${"%.2f".format(
-                                    (maxSpend + minSpend) / 2.0
-                                )}",
-                            style =
-                                MaterialTheme.typography.bodySmall
-                        )
-
-                        Text(
-                            text =
-                                "$${"%.2f".format(minSpend)}",
-                            style =
-                                MaterialTheme.typography.bodySmall
-                        )
-                    }
-
-                    Spacer(
-                        modifier = Modifier.width(8.dp)
-                    )
-
-                    Canvas(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(220.dp)
-                    ) {
-
-                        val leftPadding =
-                            8.dp.toPx()
-
-                        val rightPadding =
-                            8.dp.toPx()
-
-                        val topPadding =
-                            10.dp.toPx()
-
-                        val bottomPadding =
-                            32.dp.toPx()
-
-                        val graphWidth =
-                            size.width -
-                                    leftPadding -
-                                    rightPadding
-
-                        val graphHeight =
-                            size.height -
-                                    topPadding -
-                                    bottomPadding
-
-                        val gridYValues =
-                            listOf(
-                                topPadding,
-                                topPadding +
-                                        graphHeight / 2f,
-                                topPadding +
-                                        graphHeight
-                            )
-
-                        gridYValues.forEach { y ->
-
-                            drawLine(
-                                color = gridColor,
-                                start =
-                                    Offset(
-                                        leftPadding,
-                                        y
-                                    ),
-                                end =
-                                    Offset(
-                                        leftPadding +
-                                                graphWidth,
-                                        y
-                                    ),
-                                strokeWidth =
-                                    1.dp.toPx()
-                            )
-                        }
-
-                        drawLine(
-                            color = axisColor,
-                            start =
-                                Offset(
-                                    leftPadding,
-                                    topPadding
-                                ),
-                            end =
-                                Offset(
-                                    leftPadding,
-                                    topPadding +
-                                            graphHeight
-                                ),
-                            strokeWidth =
-                                2.dp.toPx()
-                        )
-
-                        drawLine(
-                            color = axisColor,
-                            start =
-                                Offset(
-                                    leftPadding,
-                                    topPadding +
-                                            graphHeight
-                                ),
-                            end =
-                                Offset(
-                                    leftPadding +
-                                            graphWidth,
-                                    topPadding +
-                                            graphHeight
-                                ),
-                            strokeWidth =
-                                2.dp.toPx()
-                        )
-
-                        val firstMonthIndex =
-                            sortedMonths.first().year * 12 +
-                                    sortedMonths.first().month
-
-                        val lastMonthIndex =
-                            sortedMonths.last().year * 12 +
-                                    sortedMonths.last().month
-
-                        val totalMonths =
-                            (lastMonthIndex - firstMonthIndex)
-                                .coerceAtLeast(1)
-
-                        val points =
-                            sortedMonths.map { month ->
-
-                                val monthIndex =
-                                    month.year * 12 +
-                                            month.month
-
-                                val monthsFromStart =
-                                    monthIndex -
-                                            firstMonthIndex
-
-                                val monthPosition =
-                                    monthsFromStart.toFloat() /
-                                            totalMonths.toFloat()
-
-                                val x =
-                                    if (sortedMonths.size == 1) {
-                                        leftPadding +
-                                                graphWidth / 2f
-                                    } else {
-                                        leftPadding +
-                                                graphWidth *
-                                                monthPosition
-                                    }
-
-                                val normalisedSpend =
-                                    (month.amount -
-                                            minSpend) /
-                                            spendRange
-
-                                val y =
-                                    topPadding +
-                                            graphHeight -
-                                            (
-                                                    graphHeight *
-                                                            normalisedSpend
-                                                    ).toFloat()
-
-                                Offset(
-                                    x = x,
-                                    y = y
-                                )
-                            }
-
-                        if (points.size > 1) {
-
-                            val path =
-                                Path().apply {
-
-                                    moveTo(
-                                        points.first().x,
-                                        points.first().y
-                                    )
-
-                                    points
-                                        .drop(1)
-                                        .forEach { point ->
-
-                                            lineTo(
-                                                point.x,
-                                                point.y
-                                            )
-                                        }
-                                }
-
-                            drawPath(
-                                path = path,
-                                color = lineColor,
-                                style =
-                                    androidx.compose.ui.graphics
-                                        .drawscope.Stroke(
-                                            width =
-                                                4.dp.toPx()
-                                        )
-                            )
-                        }
-
-                        points.forEach { point ->
-
-                            drawCircle(
-                                color = lineColor,
-                                radius = 7.dp.toPx(),
-                                center = point
-                            )
-                        }
-
-                        val monthFormatter =
-                            DateTimeFormatter.ofPattern(
-                                "MMM yy",
-                                Locale.ENGLISH
-                            )
-
-                        val firstMonthLabel =
-                            LocalDate.of(
-                                sortedMonths.first().year,
-                                sortedMonths.first().month,
-                                1
-                            ).format(monthFormatter)
-
-                        val lastMonthLabel =
-                            LocalDate.of(
-                                sortedMonths.last().year,
-                                sortedMonths.last().month,
-                                1
-                            ).format(monthFormatter)
-
-                        val labelPaint =
-                            android.graphics.Paint().apply {
-
-                                color =
-                                    android.graphics.Color.rgb(
-                                        45,
-                                        91,
-                                        45
-                                    )
-
-                                textSize =
-                                    14.dp.toPx()
-
-                                isAntiAlias = true
-                            }
-
-                        val labelY =
-                            size.height -
-                                    2.dp.toPx()
-
-                        drawContext.canvas.nativeCanvas.drawText(
-                            firstMonthLabel,
-                            points.first().x,
-                            labelY,
-                            labelPaint
-                        )
-
-                        labelPaint.textAlign =
-                            android.graphics.Paint.Align.RIGHT
-
-                        drawContext.canvas.nativeCanvas.drawText(
-                            lastMonthLabel,
-                            points.last().x,
-                            labelY,
-                            labelPaint
-                        )
-                    }
-                }
-
-                Spacer(
-                    modifier = Modifier.height(8.dp)
-                )
+                SpendPoint(group, date, amount, 1)
             }
         }
+        val retailers = rows.map { it.retailer }.distinct().sorted()
+        val points = remember(rows, grouping, retailer) {
+            rows.filter { retailer == "All retailers" || retailer == "Compare retailers" || it.retailer == retailer }
+                .groupBy { p ->
+                    val date = when(grouping) {
+                        "Weekly" -> p.date.minusDays((p.date.dayOfWeek.value - 1).toLong())
+                        "Annual" -> p.date.withDayOfYear(1)
+                        else -> p.date.withDayOfMonth(1)
+                    }
+                    (if (retailer == "Compare retailers") p.retailer else retailer) to date
+                }.map { (key, values) -> SpendPoint(key.first, key.second, values.sumOf { it.amount }, values.size) }.sortedBy { it.date }
+        }
+        val content: @Composable () -> Unit = {
+            Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                Text("Spending trend", style = MaterialTheme.typography.titleMedium)
+                if (expanded) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("Weekly", "Monthly", "Annual").forEach { option ->
+                            FilterChip(selected = grouping == option, onClick = { grouping = option; selected = null }, label = { Text(option, maxLines = 1, softWrap = false) })
+                        }
+                    }
+                    var menu by remember { mutableStateOf(false) }
+                    Box {
+                        OutlinedButton(onClick = { menu = true }) { Text(retailer + " ▼") }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            (listOf("All retailers", "Compare retailers") + retailers).forEach { option ->
+                                DropdownMenuItem(text = { Text(option) }, onClick = { retailer = option; selected = null; menu = false })
+                            }
+                        }
+                    }
+                }
+                if (points.isEmpty()) Text("No dated receipt totals for this selection.") else {
+                    val palette = listOf(MaterialTheme.colorScheme.primary, Color(0xFF1976D2), Color(0xFFB45309), Color(0xFF9333EA), Color(0xFF008577))
+                    val names = points.map { it.retailer }.distinct().sorted()
+                    val ink = MaterialTheme.colorScheme.onSurface
+                    val first = points.minOf { it.date }
+                    val last = points.maxOf { it.date }
+                    val span = ChronoUnit.DAYS.between(first,last).coerceAtLeast(1)
+                    val rawLow = minOf(0.0, points.minOf { it.amount })
+                    val rawHigh = maxOf(1.0, points.maxOf { it.amount })
+                    val roughStep = (rawHigh - rawLow) / 4.0
+                    val magnitude = Math.pow(10.0, kotlin.math.floor(kotlin.math.log10(roughStep)))
+                    val step = listOf(1.0, 2.0, 2.5, 5.0, 10.0).map { it * magnitude }.first { it >= roughStep }
+                    val low = kotlin.math.floor(rawLow / step) * step
+                    val high = kotlin.math.ceil(rawHigh / step) * step
+                    val ticks = kotlin.math.round((high - low) / step).toInt().coerceAtLeast(1)
+                    fun moneyLabel(value: Double): String = String.format(Locale.ENGLISH, if (step < 1.0) "$%.2f" else "$%,.0f", value)
+                    val axisWidth = with(androidx.compose.ui.platform.LocalDensity.current) {
+                        val p = android.graphics.Paint().apply { textSize = 12.sp.toPx() }
+                        (maxOf(p.measureText(moneyLabel(low)), p.measureText(moneyLabel(high))) + 12.dp.toPx()).toDp()
+                    }
+                    val fmt = DateTimeFormatter.ofPattern(if (grouping == "Weekly") "d MMM yy" else if (grouping == "Annual") "yyyy" else "MMM yy", Locale.ENGLISH)
+                    fun position(p: SpendPoint, w: Float, h: Float, left: Float, top: Float, right: Float, bottom: Float): Offset {
+                        val x = if(first == last) (w-left-right)/2 else (w-left-right)*ChronoUnit.DAYS.between(first,p.date).toFloat()/span.toFloat()
+                        return Offset(left+x, top+(h-top-bottom)*(1-(p.amount-low)/(high-low)).toFloat())
+                    }
+                    Canvas(Modifier.fillMaxWidth().height(if(expanded) 240.dp else 200.dp).pointerInput(points, axisWidth, expanded) {
+                        detectTapGestures { tap ->
+                            if (!expanded) expanded = true else selected = points.minByOrNull { p ->
+                                (position(p,size.width.toFloat(),size.height.toFloat(),axisWidth.toPx(),12.dp.toPx(),16.dp.toPx(),32.dp.toPx())-tap).getDistance()
+                            }
+                        }
+                    }) {
+                        val l=axisWidth.toPx(); val t=12.dp.toPx(); val r=16.dp.toPx(); val b=32.dp.toPx()
+                        if(size.width <= l+r || size.height <= t+b) return@Canvas
+                        val paint = android.graphics.Paint().apply { color = ink.toArgb(); textSize = 12.sp.toPx(); isAntiAlias = true }
+                        for(i in 0..ticks) {
+                            val y=t+(size.height-t-b)*i/ticks.toFloat()
+                            drawLine(ink.copy(alpha=.2f),Offset(l,y),Offset(size.width-r,y))
+                            drawContext.canvas.nativeCanvas.drawText(moneyLabel(high-step*i),0f,y+4.dp.toPx(),paint)
+                        }
+                        names.forEachIndexed { index,name ->
+                            val color=palette[index%palette.size]
+                            val series=points.filter { it.retailer==name }
+                            series.zipWithNext().forEach { (a,z) ->
+                                val next=when(grouping){"Weekly"->a.date.plusWeeks(1);"Annual"->a.date.plusYears(1);else->a.date.plusMonths(1)}
+                                if(next==z.date) drawLine(color,position(a,size.width,size.height,l,t,r,b),position(z,size.width,size.height,l,t,r,b),3.dp.toPx())
+                            }
+                            series.forEach { p -> drawCircle(color, if(p==selected) 8.dp.toPx() else 5.dp.toPx(),position(p,size.width,size.height,l,t,r,b)) }
+                        }
+                        val dates = points.map { it.date }.distinct().sorted()
+                        val canvas = drawContext.canvas.nativeCanvas
+                        paint.textAlign = android.graphics.Paint.Align.LEFT
+                        val lastLabel = dates.last().format(fmt)
+                        val lastWidth = paint.measureText(lastLabel)
+                        val endX = size.width - r
+                        var previousEnd = l - 8.dp.toPx()
+                        dates.dropLast(1).forEach { date ->
+                            val label = date.format(fmt)
+                            val width = paint.measureText(label)
+                            val pointX = position(points.first { it.date == date },size.width,size.height,l,t,r,b).x
+                            val x = maxOf(l, pointX - width / 2)
+                            if (x >= previousEnd + 8.dp.toPx() && x + width + 8.dp.toPx() <= endX - lastWidth) {
+                                canvas.drawText(label,x,size.height-4.dp.toPx(),paint)
+                                previousEnd = x + width
+                            }
+                        }
+                        if (lastWidth <= endX - l) {
+                            canvas.drawText(lastLabel,endX-lastWidth,size.height-4.dp.toPx(),paint)
+                        }
+                    }
+                    if(expanded) {
+                        names.forEachIndexed { i,name -> Text("● $name", color=palette[i%palette.size]) }
+                        selected?.let { p -> Text("${p.retailer} · ${p.date.format(fmt)} · $${"%.2f".format(p.amount)} · ${p.count} receipts") }
+                        Text("Tap a point for details. Gaps indicate no recorded receipt totals.")
+                    }
+                }
+                if(!expanded) OutlinedButton(onClick={ expanded=true }) { Text("Enlarge graph") }
+            }
+        }
+        if(expanded) {
+            androidx.compose.ui.window.Dialog(onDismissRequest={expanded=false; selected=null}, properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false)) {
+                Surface(Modifier.fillMaxSize().safeDrawingPadding()) {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp)) {
+                        TextButton(onClick={expanded=false; selected=null}) { Text("← Close graph") }
+                        content()
+                    }
+                }
+            }
+        } else Surface(shape=RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.surfaceVariant) { content() }
     }
 
     // ============================================================
@@ -4661,9 +4449,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.height(12.dp)
                 )
 
-                MonthlySpendChart(
-                    monthlySpend = summary.monthlySpend
-                )
+                SpendingGraph(detailReceipts, detailItems, selectedPeriod)
 
                 Spacer(
                     modifier = Modifier.height(16.dp)
