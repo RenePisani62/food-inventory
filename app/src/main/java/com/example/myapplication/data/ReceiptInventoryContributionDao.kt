@@ -7,6 +7,9 @@ import androidx.room.Query
 
 @Dao
 interface ReceiptInventoryContributionDao {
+    @androidx.room.Update
+    suspend fun updateContribution(contribution: ReceiptInventoryContributionEntity): Int
+
 
     @Insert
     suspend fun insert(

@@ -7,6 +7,9 @@ import androidx.room.Query
 
 @Dao
 interface ReceiptItemDao {
+    @androidx.room.Update
+    suspend fun updateItem(item: ReceiptItemEntity): Int
+
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(item: ReceiptItemEntity): Long

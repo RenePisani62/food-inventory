@@ -1358,11 +1358,6 @@ class MainActivity : ComponentActivity() {
 
             } catch (e: Exception) {
 
-                Log.e(
-                    "PantryPalReceipt",
-                    "Receipt import failed",
-                    e
-                )
 
                 Toast.makeText(
                     this@MainActivity,
@@ -2555,16 +2550,6 @@ class MainActivity : ComponentActivity() {
                                 // OCR IMPORT - UPDATE INVENTORY FROM REVIEWED FOOD ITEMS
                                 // ============================================================
 
-                                reviewedItems.forEach { item ->
-                                    Log.d(
-                                        "PantryPalInventory",
-                                        "Import candidate: ${item.productName} | " +
-                                                "category=${item.category} | " +
-                                                "quantity=${item.quantity}"
-                                    )
-                                }
-
-
                                 reviewedItems
                                     .withIndex()
                                     .filter { (_, item) ->
@@ -2774,13 +2759,6 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        android.util.Log.e(
-            "PantryPalSHARE",
-            "Received receipt | " +
-                    "action=${intent.action} | " +
-                    "type=$mimeType | " +
-                    "uri=$sharedUri"
-        )
 
         when {
 
@@ -2844,27 +2822,6 @@ class MainActivity : ComponentActivity() {
                 .process(inputImage)
                 .addOnSuccessListener { visionText ->
 
-                    val recognisedText =
-                        visionText.text
-
-                    visionText.textBlocks.forEach { block ->
-
-                        block.lines.forEach { line ->
-
-                            val box =
-                                line.boundingBox
-
-                            android.util.Log.e(
-                                "PantryPalOCRPOS",
-                                "x=${box?.left}, " +
-                                        "y=${box?.top}, " +
-                                        "right=${box?.right}, " +
-                                        "bottom=${box?.bottom} | " +
-                                        line.text
-                            )
-                        }
-                    }
-
                     val normalisedText =
                         com.example.myapplication.data
                             .OcrReceiptInterpreter
@@ -2879,15 +2836,7 @@ class MainActivity : ComponentActivity() {
                             .OcrReceiptInterpreter
                             .parse(visionText)
 
-                    android.util.Log.e(
-                        "PantryPalOCR",
-                        "OCR RESULT:\n$recognisedText"
-                    )
 
-                    android.util.Log.e(
-                        "PantryPalOCRNORMAL",
-                        "NORMALISED RECEIPT:\n$normalisedText"
-                    )
 
                     if (
                         parsedReceipt == null ||
@@ -2959,12 +2908,6 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
 
-                        android.util.Log.e(
-                            "PantryPalOCRREVIEW",
-                            "Prepared " +
-                                    "${importedItemsForReview.value.size} " +
-                                    "OCR items for review"
-                        )
 
                         currentScreen.value =
                             "IMPORT_REVIEW"
@@ -3085,41 +3028,6 @@ class MainActivity : ComponentActivity() {
                         error
                     )
                 }
-            )
-
-            android.util.Log.e(
-                "PantryPalShareDebug",
-                "ACTION = ${intent?.action}"
-            )
-
-            android.util.Log.e(
-                "PantryPalShareDebug",
-                "TYPE = ${intent?.type}"
-            )
-
-            android.util.Log.e(
-                "PantryPalShareDebug",
-                "DATA = ${intent?.data}"
-            )
-
-            val sharedUri =
-                if (android.os.Build.VERSION.SDK_INT >=
-                    android.os.Build.VERSION_CODES.TIRAMISU
-                ) {
-                    intent?.getParcelableExtra(
-                        android.content.Intent.EXTRA_STREAM,
-                        android.net.Uri::class.java
-                    )
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent?.getParcelableExtra<android.net.Uri>(
-                        android.content.Intent.EXTRA_STREAM
-                    )
-                }
-
-            android.util.Log.e(
-                "PantryPalShareDebug",
-                "EXTRA_STREAM = $sharedUri"
             )
 
             enableEdgeToEdge()
@@ -5361,7 +5269,7 @@ class MainActivity : ComponentActivity() {
 
                         Text(
                             text =
-                                "${products.count { it.quantity > 0 }} products | " +
+                                "${products.filter { it.quantity > 0 }.map { it.itemName.trim().lowercase(Locale.ROOT) }.distinct().size} products | " +
                                         "${products.sumOf { it.quantity.coerceAtLeast(0) }} items in stock",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -5686,7 +5594,6 @@ class MainActivity : ComponentActivity() {
                                     lifecycleScope.launch {
 
                                         val dao = database.productDao()
-                                        Log.d("PantryPal", "Saving barcode = '$barcode'")
                                         dao.insertBarcodeName(
                                             BarcodeNameEntity(
                                                 barcode = barcode,
@@ -5694,7 +5601,6 @@ class MainActivity : ComponentActivity() {
                                                 lastUpdated = System.currentTimeMillis()
                                             )
                                         )
-                                        val verify = dao.getBarcodeName(barcode)
 
                                         val expiry = expiryInput.value.trim().ifBlank { null }
 
@@ -6056,7 +5962,7 @@ class MainActivity : ComponentActivity() {
                     onDismissRequest = { showDeleteExpiredConfirm.value = false },
                     title = { Text("Remove all expired stock?") },
                     text = {
-                        Text("${expirySummary.value.second} expired inventory records will be marked out of stock. " +
+                        Text("${expirySummary.value.second} expired inventory units will be marked out of stock. " +
                             "Other inventory and receipt history will be retained. " +
                             "Shopping-list items will be refreshed.")
                     },
@@ -7219,10 +7125,6 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun ReceiptScreen() {
 
-        android.util.Log.e(
-            "PantryPalReceipt",
-            "RECEIPT SCREEN OPENED"
-        )
 
         val archiveCutoffDate =
             LocalDate.now().minusYears(1)
@@ -7401,19 +7303,6 @@ class MainActivity : ComponentActivity() {
             } else {
 
                 activeReceipts.forEach { receipt ->
-                        android.util.Log.e(
-                            "PantryPalReceipt",
-                            "RECEIPT FOUND: ${receipt.storeName}"
-                        )
-
-                        receipt.rawText.lines().forEachIndexed { index, line ->
-
-                            android.util.Log.e(
-                                "PantryPalReceipt",
-                                "${index + 1}: $line"
-                            )
-                        }
-
                     var expanded by remember(receipt.id) {
                         mutableStateOf(false)
                     }
@@ -7434,6 +7323,18 @@ class MainActivity : ComponentActivity() {
                                     ).filter { isMerchandise(it.productName) }
                         }
 
+                        var editingSavedReceipt by remember(receipt.id) { mutableStateOf(false) }
+                        if (editingSavedReceipt) {
+                            SavedReceiptEditor(receipt, storedReceiptProducts,
+                                onClose = { editingSavedReceipt = false },
+                                onSaved = {
+                                    storedReceiptProducts = database.receiptItemDao()
+                                        .getItemsForReceipt(receipt.id.toLong()).filter { isMerchandise(it.productName) }
+                                    refreshReceipts()
+                                    refreshProducts()
+                                    expirySummary.value = getExpirySummary()
+                                })
+                        }
                         ReceiptCard(
                             isNew = isNewReceipt(receipt.id),
                             receipt = receipt,
@@ -7489,6 +7390,10 @@ class MainActivity : ComponentActivity() {
                                     }
                             }
                         )
+                        if (expanded && !receiptSelectionMode.value) {
+                            OutlinedButton(onClick = { editingSavedReceipt = true },
+                                modifier = Modifier.fillMaxWidth()) { Text("Edit saved receipt") }
+                        }
                     }
                 }
 
@@ -7832,6 +7737,18 @@ class MainActivity : ComponentActivity() {
                                 ).filter { isMerchandise(it.productName) }
                     }
 
+                    var editingSavedReceipt by remember(receipt.id) { mutableStateOf(false) }
+                    if (editingSavedReceipt) {
+                        SavedReceiptEditor(receipt, storedReceiptProducts,
+                            onClose = { editingSavedReceipt = false },
+                            onSaved = {
+                                storedReceiptProducts = database.receiptItemDao()
+                                    .getItemsForReceipt(receipt.id.toLong()).filter { isMerchandise(it.productName) }
+                                refreshReceipts()
+                            },
+                            adjustInventory = false)
+                    }
+
                     ReceiptCard(
                             isNew = isNewReceipt(receipt.id),
                         receipt = receipt,
@@ -7871,6 +7788,10 @@ class MainActivity : ComponentActivity() {
                                 else archiveSelectedIds - receipt.id
                         }
                     )
+                    if (expanded && !archiveSelectionMode) {
+                        OutlinedButton(onClick = { editingSavedReceipt = true },
+                            modifier = Modifier.fillMaxWidth()) { Text("Edit saved receipt") }
+                    }
                 }
             }
         }
@@ -7897,6 +7818,134 @@ class MainActivity : ComponentActivity() {
                 }
             )
         }
+    }
+
+    @Composable
+    private fun SavedReceiptEditor(
+        receipt: ReceiptEntity,
+        items: List<ReceiptItemEntity>,
+        onClose: () -> Unit,
+        onSaved: suspend () -> Unit,
+        adjustInventory: Boolean = true
+    ) {
+        var selected by remember { mutableStateOf<ReceiptItemEntity?>(null) }
+        var name by remember { mutableStateOf("") }
+        var quantity by remember { mutableStateOf("") }
+        var price by remember { mutableStateOf("") }
+        var lineTotal by remember { mutableStateOf("") }
+        var paid by remember { mutableStateOf(receipt.totalAmount?.toString().orEmpty()) }
+        var paidOverride by remember { mutableStateOf(false) }
+        fun money(value: Double): String = String.format(Locale.US, "%.2f", value)
+        fun updatePaid(newLine: String) {
+            if (paidOverride) return
+            val original = selected ?: return
+            val oldLine = original.totalPrice ?: original.unitPrice?.let { it * (original.quantity ?: 1.0) }
+            val newValue = newLine.toDoubleOrNull()
+            val originalPaid = receipt.totalAmount
+            if (oldLine != null && newValue != null && newValue.isFinite() && originalPaid != null) {
+                paid = money(originalPaid + newValue - oldLine)
+            }
+        }
+        fun recalculateLine() {
+            val q = quantity.toDoubleOrNull()
+            val p = price.toDoubleOrNull()
+            if (q != null && p != null && q.isFinite() && p.isFinite() && q > 0 && p >= 0 && (q * p).isFinite()) {
+                lineTotal = money(q * p)
+                updatePaid(lineTotal)
+            }
+        }
+        var busy by remember { mutableStateOf(false) }
+        var error by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { if (!busy) onClose() },
+            title = { Text("Edit saved receipt") },
+            text = {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(paid, { paid = it; paidOverride = true }, label = { Text("Actual amount paid ($)") }, enabled = !busy, singleLine = true)
+                    Text("Quantity or unit price changes recalculate the line and receipt totals. Adjust the line total for discounts, or edit the amount paid to override it.")
+                    if (selected == null) {
+                        items.forEach { item ->
+                            TextButton(enabled = !busy, onClick = {
+                                selected = item
+                                name = item.productName
+                                quantity = item.quantity?.toString().orEmpty()
+                                price = item.unitPrice?.toString().orEmpty()
+                                lineTotal = item.totalPrice?.toString().orEmpty()
+                            }) { Text(item.productName) }
+                        }
+                    } else {
+                        OutlinedTextField(name, { name = it }, label = { Text("Product name") }, enabled = !busy)
+                        OutlinedTextField(quantity, { quantity = it; recalculateLine() }, label = { Text("Quantity (${selected?.unit ?: "units"})") }, enabled = !busy)
+                        OutlinedTextField(price, { price = it; recalculateLine() }, label = { Text("Unit price ($)") }, enabled = !busy)
+                        OutlinedTextField(lineTotal, { lineTotal = it; updatePaid(it) }, label = { Text("Line total after discounts ($)") }, enabled = !busy)
+                        Text(if (adjustInventory) "Eligible inventory quantities are adjusted automatically." else "Archived receipt corrections do not change current stock.")
+                        Text("Linked stock product names cannot be changed here. Historical purchases never create stock.")
+                    }
+                    if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            confirmButton = {
+                Button(enabled = !busy, onClick = {
+                    busy = true
+                    error = ""
+                    lifecycleScope.launch {
+                        try {
+                            fun number(text: String, positive: Boolean = false): Double? {
+                                if (text.isBlank()) return null
+                                val n = text.trim().toDoubleOrNull()
+                                require(n != null && n.isFinite() && n <= 1000000 && (if (positive) n > 0 else n >= 0)) { "Enter valid non-negative amounts and a positive quantity." }
+                                return n
+                            }
+                            val old = selected
+                            val updated = old?.copy(productName = name.trim(), quantity = number(quantity, true), unitPrice = number(price), totalPrice = number(lineTotal))
+                            val enteredTotal = number(paid)
+                            val total = if (!paidOverride && old != null && updated != null && receipt.totalAmount != null) {
+                                val previousLine = old.totalPrice ?: old.unitPrice?.let { it * (old.quantity ?: 1.0) }
+                                val correctedLine = updated.totalPrice ?: updated.unitPrice?.let { it * (updated.quantity ?: 1.0) }
+                                require(previousLine != null && correctedLine != null) { "Enter the corrected line total and actual amount paid." }
+                                number(money(receipt.totalAmount + correctedLine - previousLine))
+                            } else enteredTotal
+                            database.withTransaction {
+                                val current = database.receiptDao().getAllReceipts().firstOrNull { it.id == receipt.id }
+                                require(current == receipt) { "Receipt changed. Reopen the editor." }
+                                if (old != null && updated != null) {
+                                    require(updated.productName.isNotBlank() && isMerchandise(updated.productName)) { "Enter a valid product name." }
+                                    require(database.receiptItemDao().getItemsForReceipt(old.receiptId).any { it == old }) { "Product changed. Reopen the editor." }
+                                    val links = database.receiptInventoryContributionDao().getForReceipt(old.receiptId).filter { it.receiptItemId == old.id }
+                                    if (links.isNotEmpty()) {
+                                        require(updated.productName == old.productName) { "This product has an inventory contribution. Rename it in inventory separately; receipt rename is not supported for linked products." }
+                                        val delta = receiptPurchaseUnits(updated.quantity, updated.unit) - receiptPurchaseUnits(old.quantity, old.unit)
+                                        if (adjustInventory && delta != 0) {
+                                            require(links.size == 1) { "Multiple inventory links cannot be adjusted safely here." }
+                                            val link = links.single()
+                                            val stock = database.productDao().getProductById(link.productId)
+                                            require(stock != null && link.productId > 0 && link.quantityAdded + delta > 0 && stock.quantity + delta >= 0) { "Stock is unavailable or the correction would make stock negative. No changes saved." }
+                                            if (delta > 0 && stock.expiryDate.isNullOrBlank()) {
+                                                val purchaseDate = parseReceiptDateForSorting(receipt.receiptDate)
+                                                require(purchaseDate != null) { "Purchase date is required to calculate expiry." }
+                                                val knowledge = ProductKnowledgeResolver.resolve(stock.itemName)
+                                                val days = if (stock.location == "Freezer") maxOf(knowledge.suggestedShelfLifeDays, 365) else knowledge.suggestedShelfLifeDays
+                                                database.productDao().updateExpiryDateById(stock.id, purchaseDate.plusDays(days.toLong()).toString())
+                                            }
+                                            database.productDao().updateQuantityById(link.productId, stock.quantity + delta)
+                                            check(database.receiptInventoryContributionDao().updateContribution(link.copy(quantityAdded = link.quantityAdded + delta)) == 1)
+                                        }
+                                    }
+                                    check(database.receiptItemDao().updateItem(updated) == 1)
+                                }
+                                check(database.receiptDao().updateReceipt(receipt.copy(totalAmount = total)) == 1)
+                            }
+                            onClose()
+                            onSaved()
+                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (e: Exception) { error = e.message ?: "Unable to save correction." }
+                        finally { busy = false }
+                    }
+                }) { Text(if (busy) "Saving…" else "Save correction") }
+            },
+            dismissButton = { TextButton(enabled = !busy, onClick = onClose) { Text("Cancel") } }
+        )
     }
 
     // PP-148: Reconcile receipt-linked stock and history atomically.
@@ -8596,12 +8645,6 @@ class MainActivity : ComponentActivity() {
                 .productLocationPreferenceDao()
                 .getPreference(productKey)
 
-        android.util.Log.e(
-            "LocationPreferenceDebug",
-            "name='$productName' | " +
-                    "key='$productKey' | " +
-                    "learned=${learnedPreference?.location}"
-        )
 
         if (learnedPreference != null) {
             return learnedPreference.location
@@ -8612,10 +8655,6 @@ class MainActivity : ComponentActivity() {
                 .resolve(productName)
                 .storageLocation
 
-        android.util.Log.e(
-            "LocationPreferenceDebug",
-            "Using default location=$defaultLocation"
-        )
 
         return defaultLocation
     }
@@ -8728,7 +8767,13 @@ class MainActivity : ComponentActivity() {
                     .toString()
 
         val existing =
-            if (barcode.isNotBlank()) {
+            if (purchaseDate != null) {
+                dao.getAllProductsAlphabetical().firstOrNull {
+                    it.itemName.equals(productName, ignoreCase = true) &&
+                        it.barcode == barcode && it.location == resolvedLocation &&
+                        it.expiryDate == resolvedExpiry && it.quantity > 0
+                }
+            } else if (barcode.isNotBlank()) {
 
                 dao.getProductByBarcodeAndExpiry(
                     barcode,
@@ -9251,8 +9296,8 @@ class MainActivity : ComponentActivity() {
                     val days = java.time.temporal.ChronoUnit.DAYS.between(today, expiry)
 
                     when {
-                        days < 0 -> expired++
-                        days <= 7 -> expiringSoon++
+                        days < 0 -> expired += item.quantity
+                        days <= 7 -> expiringSoon += item.quantity
                     }
                 } catch (_: Exception) {
                     // ignore invalid
