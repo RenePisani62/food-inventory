@@ -109,6 +109,7 @@ object AnalyticsCalculator {
                 .mapNotNull { effectiveTotal(it) }
                 .sum()
 
+        val retailerNames = RetailerNames.labels(receipts.map { it.storeName })
         val retailerSpend =
             filteredReceipts
                 .filter {
@@ -116,7 +117,7 @@ object AnalyticsCalculator {
                             effectiveTotal(it) != null
                 }
                 .groupBy {
-                    it.storeName!!.trim()
+                    RetailerNames.label(it.storeName, retailerNames)
                 }
                 .map { (retailer, retailerReceipts) ->
                     RetailerSpend(
@@ -277,148 +278,5 @@ object AnalyticsCalculator {
            )
     }
 
-    fun parseReceiptDate(
-        value: String?
-    ): LocalDate? {
-
-        if (value.isNullOrBlank()) {
-            return null
-        }
-
-        val originalValue =
-            value.trim()
-
-        /*
-         * Normalise a couple of receipt-specific
-         * month representations.
-         *
-         * Example:
-         * 16 Sept 2026 -> 16 Sep 2026
-         */
-        val normalisedValue =
-            originalValue.replace(
-                Regex("""(?i)\bSept\b"""),
-                "Sep"
-            )
-
-        /*
-         * Standard abbreviated month.
-         *
-         * Examples:
-         * 2 Apr 2026
-         * 27 May 2026
-         * 16 Sep 2026
-         */
-        // Support dates saved by current PantryPal builds, older ISO values,
-        // and manually entered DD/MM/YYYY dates without changing stored data.
-        val savedDateFormats = listOf(
-            commaReceiptDateFormatter,
-            DateTimeFormatter.ISO_LOCAL_DATE,
-            numericReceiptDateFormatter
-        )
-        savedDateFormats.firstNotNullOfOrNull { formatter ->
-            runCatching { LocalDate.parse(normalisedValue, formatter) }.getOrNull()
-        }?.let { return it }
-
-        val shortMonthDate =
-            runCatching {
-                LocalDate.parse(
-                    normalisedValue,
-                    receiptDateFormatter
-                )
-            }.getOrNull()
-
-        if (shortMonthDate != null) {
-            return shortMonthDate
-        }
-
-        /*
-         * Full month name.
-         *
-         * Examples:
-         * 17 June 2026
-         * 2 July 2026
-         * 8 July 2026
-         */
-        val longMonthDate =
-            runCatching {
-                LocalDate.parse(
-                    normalisedValue,
-                    longReceiptDateFormatter
-                )
-            }.getOrNull()
-
-        if (longMonthDate != null) {
-            return longMonthDate
-        }
-
-        /*
-         * Compact OCR date.
-         *
-         * Example:
-         * 16SEP26
-         */
-        val compactValue =
-            originalValue
-                .replace(" ", "")
-                .uppercase(Locale.ENGLISH)
-
-        val compactMatch =
-            Regex(
-                """^(\d{1,2})([A-Z]{3})(\d{2})$"""
-            )
-                .matchEntire(compactValue)
-
-        if (compactMatch != null) {
-
-            val day =
-                compactMatch
-                    .groupValues[1]
-                    .toIntOrNull()
-
-            val monthText =
-                compactMatch
-                    .groupValues[2]
-
-            val year =
-                compactMatch
-                    .groupValues[3]
-                    .toIntOrNull()
-                    ?.plus(2000)
-
-            val month =
-                when (monthText) {
-                    "JAN" -> 1
-                    "FEB" -> 2
-                    "MAR" -> 3
-                    "APR" -> 4
-                    "MAY" -> 5
-                    "JUN" -> 6
-                    "JUL" -> 7
-                    "AUG" -> 8
-                    "SEP" -> 9
-                    "OCT" -> 10
-                    "NOV" -> 11
-                    "DEC" -> 12
-                    else -> null
-                }
-
-            if (
-                day != null &&
-                month != null &&
-                year != null
-            ) {
-
-                return runCatching {
-                    LocalDate.of(
-                        year,
-                        month,
-                        day
-                    )
-                }.getOrNull()
-            }
-        }
-
-        return null
-    }
+    fun parseReceiptDate(value: String?): LocalDate? = ReceiptDateResolver.parse(value)
 }

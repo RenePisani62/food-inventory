@@ -87,6 +87,8 @@ import com.tom_roush.pdfbox.text.PDFTextStripper
 import android.net.Uri
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.example.myapplication.data.ReceiptEntity
+import com.example.myapplication.data.RetailerNames
+import com.example.myapplication.data.ReceiptDateResolver
 import com.example.myapplication.data.ReceiptParser
 import com.example.myapplication.data.RetailerThemeResolver
 import androidx.compose.material3.CardDefaults
@@ -3686,6 +3688,8 @@ class MainActivity : ComponentActivity() {
             AnalyticsPeriod.LAST_12_MONTHS -> today.minusMonths(12)
             AnalyticsPeriod.ALL_TIME -> null
         }
+        val retailerNames = RetailerNames.labels(receipts.map { it.storeName })
+        fun retailerGroup(store: String?): String = RetailerNames.label(store, retailerNames)
         val rows = remember(receipts, items, period, today) {
             val byId = items.groupBy { it.receiptId }
             receipts.mapNotNull { r ->
@@ -3693,16 +3697,18 @@ class MainActivity : ComponentActivity() {
                 if (start != null && (date.isBefore(start) || date.isAfter(today))) return@mapNotNull null
                 val amount = r.totalAmount ?: byId[r.id.toLong()]?.mapNotNull { it.totalPrice }?.takeIf { it.isNotEmpty() }?.sum() ?: return@mapNotNull null
                 if (!amount.isFinite()) return@mapNotNull null
-                val name = r.storeName.orEmpty().trim()
-                val group = when {
-                    name.equals("Coles", true) || name.startsWith("Coles ", true) -> "Coles"
-                    name.equals("Woolworths", true) || name.startsWith("Woolworths ", true) -> "Woolworths"
-                    else -> name.ifBlank { "Unknown retailer" }
-                }
+                val group = retailerGroup(r.storeName)
                 SpendPoint(group, date, amount, 1)
             }
         }
-        val retailers = rows.map { it.retailer }.distinct().sorted()
+        val retailers = receipts.map { retailerGroup(it.storeName) }.distinct().sorted()
+        LaunchedEffect(retailers) {
+            if (retailer !in retailers && retailer != "All retailers" && retailer != "Compare retailers") {
+                retailer = "All retailers"
+                selected = null
+            }
+        }
+        val undatedCount = receipts.count { (retailer == "All retailers" || retailer == "Compare retailers" || retailerGroup(it.storeName) == retailer) && AnalyticsCalculator.parseReceiptDate(it.receiptDate) == null }
         val points = remember(rows, grouping, retailer) {
             rows.filter { retailer == "All retailers" || retailer == "Compare retailers" || it.retailer == retailer }
                 .groupBy { p ->
@@ -3733,6 +3739,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                if (undatedCount > 0) Text("$undatedCount undated receipt(s) excluded from the graph. Edit their purchase dates to include them.")
                 if (points.isEmpty()) Text("No dated receipt totals for this selection.") else {
                     val palette = listOf(MaterialTheme.colorScheme.primary, Color(0xFF1976D2), Color(0xFFB45309), Color(0xFF9333EA), Color(0xFF008577))
                     val names = points.map { it.retailer }.distinct().sorted()
@@ -3894,14 +3901,6 @@ class MainActivity : ComponentActivity() {
         var detailRows by remember { mutableStateOf<List<String>>(emptyList()) }
         var detailReceipts by remember { mutableStateOf<List<ReceiptEntity>>(emptyList()) }
         var detailItems by remember { mutableStateOf<List<ReceiptItemEntity>>(emptyList()) }
-        fun retailerGroup(value: String?): String {
-            val raw = value.orEmpty().trim()
-            return when {
-                raw.equals("Coles", true) || raw.startsWith("Coles ", true) -> "Coles"
-                raw.equals("Woolworths", true) || raw.startsWith("Woolworths ", true) -> "Woolworths"
-                else -> raw.ifBlank { "Unknown retailer" }
-            }
-        }
         var selectedPeriod by remember {
             mutableStateOf(
                 AnalyticsPeriod.ALL_TIME
@@ -4287,24 +4286,13 @@ class MainActivity : ComponentActivity() {
                 // PP-158B.16a: group retailer aliases for reporting without
                 // rewriting historical receipts or losing branch names.
                 val consolidatedRetailerSpend = summary.retailerSpend
-                    .groupBy { entry ->
-                        val raw = entry.retailer.trim()
-                        when {
-                            raw.equals("Coles", ignoreCase = true) ||
-                                raw.startsWith("Coles ", ignoreCase = true) -> "Coles"
-                            raw.equals("Woolworths", ignoreCase = true) ||
-                                raw.startsWith("Woolworths ", ignoreCase = true) -> "Woolworths"
-                            else -> raw.ifBlank { "Unknown retailer" }
-                        }
-                    }
-                    .map { (name, entries) -> name to entries.sumOf { it.amount } }
-                    .sortedByDescending { it.second }
+                    .map { it.retailer to it.amount }
 
                 consolidatedRetailerSpend.forEach { retailer ->
 
                     Surface(
                         modifier =
-                            Modifier.fillMaxWidth().clickable { showDetails(retailer.first, detailReceipts.filter { retailerGroup(it.storeName) == retailer.first }) },
+                            Modifier.fillMaxWidth().clickable { showDetails(retailer.first, detailReceipts.filter { RetailerNames.key(it.storeName) == RetailerNames.key(retailer.first) }) },
                         shape =
                             RoundedCornerShape(16.dp),
                         color =
@@ -5344,7 +5332,7 @@ class MainActivity : ComponentActivity() {
                         )
 
                         Text(
-                            text = "Barcode or manual entry",
+                            text = "Barcode, receipt scan or manual entry",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -5642,7 +5630,16 @@ class MainActivity : ComponentActivity() {
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Scan")
+                    Text("Scan Barcode")
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Button(
+                    onClick = { launchReceiptDocumentScanner() },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Scan Paper Receipt (OCR)")
                 }
             }
 
@@ -7664,6 +7661,14 @@ class MainActivity : ComponentActivity() {
         var lineTotal by remember { mutableStateOf("") }
         var paid by remember { mutableStateOf(receipt.totalAmount?.toString().orEmpty()) }
         var paidOverride by remember { mutableStateOf(false) }
+        var retailerText by remember { mutableStateOf(receipt.storeName.orEmpty()) }
+        var knownRetailers by remember { mutableStateOf<List<String>>(emptyList()) }
+        var retailerMenu by remember { mutableStateOf(false) }
+        LaunchedEffect(receipt.id) {
+            knownRetailers = RetailerNames.labels(database.receiptDao().getAllReceipts().map { it.storeName }).values
+                .filter { RetailerNames.key(it) != RetailerNames.key(null) }.sorted()
+        }
+        var dateText by remember { mutableStateOf(parseReceiptDateForSorting(receipt.receiptDate)?.format(DateTimeFormatter.ofPattern("dd/MM/uuuu")) ?: receipt.receiptDate.orEmpty()) }
         fun money(value: Double): String = String.format(Locale.US, "%.2f", value)
         fun updatePaid(newLine: String) {
             if (paidOverride) return
@@ -7691,6 +7696,17 @@ class MainActivity : ComponentActivity() {
             text = {
                 Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(retailerText, { retailerText = it }, label = { Text("Retailer (existing or new)") }, enabled = !busy, singleLine = true)
+                    Box {
+                        TextButton(enabled = !busy && knownRetailers.isNotEmpty(), onClick = { retailerMenu = true }) { Text("Choose existing retailer") }
+                        DropdownMenu(expanded = retailerMenu, onDismissRequest = { retailerMenu = false }) {
+                            knownRetailers.forEach { option ->
+                                DropdownMenuItem(text = { Text(option) }, onClick = { retailerText = option; retailerMenu = false })
+                            }
+                        }
+                    }
+                    OutlinedTextField(dateText, { dateText = it }, label = { Text("Purchase date (DD/MM/YYYY)") }, enabled = !busy, singleLine = true)
+                    Text("Correcting a purchase date updates receipt history and analytics. Existing stock expiry dates are preserved.")
                     OutlinedTextField(paid, { paid = it; paidOverride = true }, label = { Text("Actual amount paid ($)") }, enabled = !busy, singleLine = true)
                     Text("Quantity or unit price changes recalculate the line and receipt totals. Adjust the line total for discounts, or edit the amount paid to override it.")
                     if (selected == null) {
@@ -7726,6 +7742,9 @@ class MainActivity : ComponentActivity() {
                                 require(n != null && n.isFinite() && n <= 1000000 && (if (positive) n > 0 else n >= 0)) { "Enter valid non-negative amounts and a positive quantity." }
                                 return n
                             }
+                            val correctedDate = parseReceiptDateForSorting(dateText)
+                            require(dateText.isBlank() || (correctedDate != null && !correctedDate.isAfter(LocalDate.now()))) { "Enter a valid purchase date, not in the future." }
+                            val savedDate = correctedDate?.format(receiptDisplayFormatter)
                             val old = selected
                             val updated = old?.copy(productName = name.trim(), quantity = number(quantity, true), unitPrice = number(price), totalPrice = number(lineTotal))
                             val enteredTotal = number(paid)
@@ -7751,7 +7770,7 @@ class MainActivity : ComponentActivity() {
                                             val stock = database.productDao().getProductById(link.productId)
                                             require(stock != null && link.productId > 0 && link.quantityAdded + delta > 0 && stock.quantity + delta >= 0) { "Stock is unavailable or the correction would make stock negative. No changes saved." }
                                             if (delta > 0 && stock.expiryDate.isNullOrBlank()) {
-                                                val purchaseDate = parseReceiptDateForSorting(receipt.receiptDate)
+                                                val purchaseDate = correctedDate
                                                 require(purchaseDate != null) { "Purchase date is required to calculate expiry." }
                                                 val knowledge = ProductKnowledgeResolver.resolve(stock.itemName)
                                                 val days = if (stock.location == "Freezer") maxOf(knowledge.suggestedShelfLifeDays, 365) else knowledge.suggestedShelfLifeDays
@@ -7763,7 +7782,19 @@ class MainActivity : ComponentActivity() {
                                     }
                                     check(database.receiptItemDao().updateItem(updated) == 1)
                                 }
-                                check(database.receiptDao().updateReceipt(receipt.copy(totalAmount = total)) == 1)
+                                val savedRetailer = if (retailerText == receipt.storeName.orEmpty()) receipt.storeName else {
+                                    val entered = RetailerNames.clean(retailerText)
+                                    require(entered.isNotBlank() && entered.length <= 120 && RetailerNames.key(entered) !in setOf("all retailers", "compare retailers")) { "Enter a valid retailer name." }
+                                    val existing = database.receiptDao().getAllReceipts().mapNotNull { it.storeName }
+                                    existing.firstOrNull { RetailerNames.clean(it).equals(entered, ignoreCase = true) }?.let { RetailerNames.clean(it) } ?: entered
+                                }
+                                if (savedRetailer != receipt.storeName) {
+                                    database.receiptItemDao().updateRetailer(receipt.id.toLong(), savedRetailer.orEmpty())
+                                }
+                                if (savedDate != receipt.receiptDate) {
+                                    database.receiptItemDao().updateReceiptDate(receipt.id.toLong(), savedDate)
+                                }
+                                check(database.receiptDao().updateReceipt(receipt.copy(totalAmount = total, receiptDate = savedDate, storeName = savedRetailer)) == 1)
                             }
                             onClose()
                             onSaved()
@@ -8820,128 +8851,7 @@ class MainActivity : ComponentActivity() {
             ?: value?.takeIf { it.isNotBlank() }
             ?: "Unknown"
 
-    private fun parseReceiptDateForSorting(
-        value: String?
-    ): LocalDate? {
-
-        if (value.isNullOrBlank()) {
-            return null
-        }
-
-        val originalValue =
-            value.trim()
-
-        val normalisedValue =
-            originalValue.replace(
-                Regex("""(?i)\bSept\b"""),
-                "Sep"
-            )
-
-        // Australian short-year dates (e.g. 22/10/26) from paper receipts.
-        // Interpret 00-99 as 2000-2099, matching existing compact OCR dates.
-        val shortNumeric = Regex("""^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2})$""")
-            .matchEntire(normalisedValue)
-        if (shortNumeric != null) {
-            val day = shortNumeric.groupValues[1].toInt()
-            val month = shortNumeric.groupValues[2].toInt()
-            val year = 2000 + shortNumeric.groupValues[3].toInt()
-            return runCatching { LocalDate.of(year, month, day) }.getOrNull()
-        }
-
-        // Existing saved values and numeric/manual entry.
-        val supportedFormats = listOf(
-            DateTimeFormatter.ISO_LOCAL_DATE,
-            DateTimeFormatter.ofPattern("d/M/uuuu", Locale.ENGLISH),
-            DateTimeFormatter.ofPattern("d MMM, uuuu", Locale.ENGLISH)
-        )
-        supportedFormats.firstNotNullOfOrNull { formatter ->
-            runCatching { LocalDate.parse(normalisedValue, formatter) }.getOrNull()
-        }?.let { return it }
-
-        val shortMonthDate =
-            runCatching {
-                LocalDate.parse(
-                    normalisedValue,
-                    DateTimeFormatter.ofPattern(
-                        "d MMM yyyy",
-                        Locale.ENGLISH
-                    )
-                )
-            }.getOrNull()
-
-        if (shortMonthDate != null) {
-            return shortMonthDate
-        }
-
-        val longMonthDate =
-            runCatching {
-                LocalDate.parse(
-                    normalisedValue,
-                    DateTimeFormatter.ofPattern(
-                        "d MMMM yyyy",
-                        Locale.ENGLISH
-                    )
-                )
-            }.getOrNull()
-
-        if (longMonthDate != null) {
-            return longMonthDate
-        }
-
-        val compactValue =
-            originalValue
-                .replace(" ", "")
-                .uppercase(Locale.ENGLISH)
-
-        val compactMatch =
-            Regex("""^(\d{1,2})([A-Z]{3})(\d{2})$""")
-                .matchEntire(compactValue)
-
-        if (compactMatch != null) {
-
-            val day =
-                compactMatch.groupValues[1]
-                    .toIntOrNull()
-
-            val month =
-                when (compactMatch.groupValues[2]) {
-                    "JAN" -> 1
-                    "FEB" -> 2
-                    "MAR" -> 3
-                    "APR" -> 4
-                    "MAY" -> 5
-                    "JUN" -> 6
-                    "JUL" -> 7
-                    "AUG" -> 8
-                    "SEP" -> 9
-                    "OCT" -> 10
-                    "NOV" -> 11
-                    "DEC" -> 12
-                    else -> null
-                }
-
-            val year =
-                compactMatch.groupValues[3]
-                    .toIntOrNull()
-                    ?.plus(2000)
-
-            if (
-                day != null &&
-                month != null &&
-                year != null
-            ) {
-                return runCatching {
-                    LocalDate.of(
-                        year,
-                        month,
-                        day
-                    )
-                }.getOrNull()
-            }
-        }
-
-        return null
-    }
+    private fun parseReceiptDateForSorting(value: String?): LocalDate? = ReceiptDateResolver.parse(value)
 
     private suspend fun refreshShoppingList() {
         // PP-150: shopping entries represent explicit purchasing intent only.

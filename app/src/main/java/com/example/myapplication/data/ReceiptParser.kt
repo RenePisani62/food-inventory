@@ -22,39 +22,6 @@ object ReceiptParser {
                 else ->
                     emptyList()
             }
-        structuredItems.forEachIndexed { index, item ->
-
-            if (retailer == Retailer.COLES) {
-
-                extractProducts(rawText).forEach { product ->
-
-                    val found =
-                        structuredItems.any { structured ->
-                            structured.name.equals(
-                                product,
-                                ignoreCase = true
-                            )
-                        }
-
-                    if (!found) {
-                        android.util.Log.e(
-                            "ColesParserCompare",
-                            "MISSING: $product"
-                        )
-                    }
-                }
-            }
-
-            android.util.Log.e(
-                "StructuredReceipt",
-                "${index + 1}: " +
-                        "${item.name} | " +
-                        "qty=${item.quantity} | " +
-                        "unit=${item.unit} | " +
-                        "unitPrice=${item.unitPrice} | " +
-                        "total=${item.totalPrice}"
-            )
-        }
         val adjustments =
             when (retailer) {
 
@@ -64,34 +31,6 @@ object ReceiptParser {
                 else ->
                     emptyList()
             }
-        adjustments.forEachIndexed { index, adjustment ->
-
-            android.util.Log.e(
-                "ReceiptAdjustment",
-                "${index + 1}: ${adjustment.description} | amount=${adjustment.amount}"
-            )
-        }
-        val structuredTotal =
-            structuredItems.sumOf {
-                it.totalPrice ?: 0.0
-            }
-
-        val adjustmentTotal =
-            adjustments.sumOf {
-                it.amount
-            }
-
-        val calculatedTotal =
-            structuredTotal + adjustmentTotal
-
-        android.util.Log.e(
-            "ReceiptReconcile",
-            "structured=$structuredTotal | " +
-                    "adjustments=$adjustmentTotal | " +
-                    "calculated=$calculatedTotal | " +
-                    "receipt=${extractTotal(rawText)}"
-        )
-
         return ParsedReceipt(
 
             storeName = detectStore(rawText),
@@ -148,18 +87,12 @@ object ReceiptParser {
         }
     }
     fun extractReceiptDate(rawText: String): String? {
-
-        return when (RetailerDetector.detect(rawText)) {
-
-            Retailer.COLES ->
-                ColesReceiptParser.extractReceiptDate(rawText)
-
-            Retailer.WOOLWORTHS ->
-                WoolworthsReceiptParser.extractReceiptDate(rawText)
-
-            else ->
-                null
+        val retailerDate = when (RetailerDetector.detect(rawText)) {
+            Retailer.COLES -> ColesReceiptParser.extractReceiptDate(rawText)
+            Retailer.WOOLWORTHS -> WoolworthsReceiptParser.extractReceiptDate(rawText)
+            else -> null
         }
+        return ReceiptDateResolver.parse(retailerDate)?.toString() ?: ReceiptDateResolver.extract(rawText)
     }
     fun extractTotal(rawText: String): Double? {
 

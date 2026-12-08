@@ -7,6 +7,12 @@ import androidx.room.Query
 
 @Dao
 interface ReceiptItemDao {
+    @Query("UPDATE receipt_items SET retailer = :retailer WHERE receiptId = :receiptId")
+    suspend fun updateRetailer(receiptId: Long, retailer: String): Int
+
+    @Query("UPDATE receipt_items SET receiptDate = :date WHERE receiptId = :receiptId")
+    suspend fun updateReceiptDate(receiptId: Long, date: String?): Int
+
     @androidx.room.Update
     suspend fun updateItem(item: ReceiptItemEntity): Int
 

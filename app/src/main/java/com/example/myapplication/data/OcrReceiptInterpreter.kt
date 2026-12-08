@@ -141,7 +141,7 @@ object OcrReceiptInterpreter {
             return null
         }
 
-        return logPriceRelationships(
+        return parsePriceRelationships(
             lines
         )
     }
@@ -661,43 +661,8 @@ object OcrReceiptInterpreter {
     }
 
 
-    private fun extractOcrReceiptDate(
-        allLines: List<OcrLine>
-    ): String? {
-
-        /*
-         * Stage 2E3
-         *
-         * Keep the original recognised date text for now.
-         * Date conversion can happen at the application
-         * boundary once the retailer-specific format is known.
-         *
-         * Aldi example:
-         * DATE/TIME 16SEP26 12:00
-         */
-
-        val slashDate = Regex("""\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b""")
-        allLines.asSequence().mapNotNull { slashDate.find(it.text)?.value }.firstOrNull()?.let { return it }
-
-        val dateTimeRegex =
-            Regex(
-                """\b\d{1,2}[A-Z]{3}\d{2}\b""",
-                RegexOption.IGNORE_CASE
-            )
-
-        return allLines
-            .asSequence()
-            .map {
-                it.text.trim()
-            }
-            .mapNotNull { text ->
-                dateTimeRegex
-                    .find(text)
-                    ?.value
-            }
-            .firstOrNull()
-    }
-
+    private fun extractOcrReceiptDate(allLines: List<OcrLine>): String? =
+        ReceiptDateResolver.extract(allLines.joinToString("\n") { it.text })
 
     private fun extractOcrReceiptTotal(
         allLines: List<OcrLine>
@@ -996,49 +961,7 @@ object OcrReceiptInterpreter {
         )
     }
 
-    private fun buildNormalisedMerchandiseText(
-        items: List<MerchandiseItem>
-    ): String {
-
-        /*
-         * Stage 2E1
-         *
-         * Convert the confirmed spatial merchandise
-         * relationships into predictable text.
-         *
-         * Geometry has already done its job by this point.
-         * From here onward we work with logical receipt data.
-         */
-
-        return items
-            .joinToString("\n") { item ->
-
-                buildList {
-
-                    add(
-                        item.descriptionLine.text
-                    )
-
-                    item.metadataLines
-                        .sortedBy {
-                            it.centreY
-                        }
-                        .forEach {
-                                metadataLine ->
-
-                            add(
-                                metadataLine.text
-                            )
-                        }
-
-                    add(
-                        item.priceLine.text
-                    )
-                }
-                    .joinToString("\n")
-            }
-    }
-    private fun logMerchandiseSequence(
+    private fun parseMerchandiseSequence(
         relationships: List<MonetaryRelationship>,
         allLines: List<OcrLine>
     ): ParsedReceipt? {
@@ -1070,10 +993,6 @@ object OcrReceiptInterpreter {
 
         if (firstProductIndex == -1) {
 
-            android.util.Log.e(
-                "PantryPalOCRSEQ",
-                "MERCHANDISE SEQUENCE | none detected"
-            )
 
             return null
         }
@@ -1108,22 +1027,6 @@ object OcrReceiptInterpreter {
                             MonetaryRole.PRODUCT
                 }
 
-        android.util.Log.e(
-            "PantryPalOCRSEQ",
-            "MERCHANDISE SEQUENCE | " +
-                    "startY=" +
-                    ordered[firstProductIndex]
-                        .priceLine.centreY +
-                    " | " +
-                    "boundaryY=" +
-                    if (boundaryIndex < ordered.size) {
-                        ordered[boundaryIndex]
-                            .priceLine.centreY
-                    } else {
-                        "NONE"
-                    } +
-                    " | products=${merchandise.size}"
-        )
 
         val pairedItems =
             merchandise
@@ -1148,15 +1051,6 @@ object OcrReceiptInterpreter {
 
                     if (description == null) {
 
-                        android.util.Log.e(
-                            "PantryPalOCRPAIR2",
-                            "UNPAIRED | " +
-                                    "price='" +
-                                    relationship.priceLine.text +
-                                    "' | " +
-                                    "priceY=" +
-                                    relationship.priceLine.centreY
-                        )
 
                         null
 
@@ -1185,48 +1079,6 @@ object OcrReceiptInterpreter {
                     }
 
                 }
-        pairedItems.forEachIndexed {
-                index,
-                item ->
-
-            android.util.Log.e(
-                "PantryPalOCRPAIR2",
-                "PRODUCT ${index + 1} | " +
-                        "description='" +
-                        item.descriptionLine.text +
-                        "' | " +
-                        "price='" +
-                        item.priceLine.text +
-                        "' | " +
-                        "priceY=" +
-                        item.priceLine.centreY +
-                        " | descriptionY=" +
-                        item.descriptionLine.centreY
-            )
-            item.metadataLines.forEach {
-                    metadataLine ->
-
-                android.util.Log.e(
-                    "PantryPalOCRPAIR2",
-                    "  METADATA | " +
-                            "text='" +
-                            metadataLine.text +
-                            "' | " +
-                            "centreY=" +
-                            metadataLine.centreY
-                )
-            }
-        }
-
-        android.util.Log.e(
-            "PantryPalOCRPAIR2",
-            "PAIRING SUMMARY | " +
-                    "expected=${merchandise.size} | " +
-                    "paired=${pairedItems.size} | " +
-                    "unpaired=" +
-                    (merchandise.size -
-                            pairedItems.size)
-        )
         if (pairedItems.isEmpty()) {
             return null
         }
@@ -1237,69 +1089,14 @@ object OcrReceiptInterpreter {
                 allLines = allLines
             )
 
-        android.util.Log.e(
-            "PantryPalOCRSTRUCT",
-            "RECEIPT | " +
-                    "retailer=${normalisedReceipt.retailer} | " +
-                    "date=${normalisedReceipt.receiptDate} | " +
-                    "total=${normalisedReceipt.totalAmount} | " +
-                    "items=${normalisedReceipt.items.size}"
-        )
-
-        normalisedReceipt.items
-            .forEachIndexed { index, item ->
-
-                android.util.Log.e(
-                    "PantryPalOCRSTRUCT",
-                    "ITEM ${index + 1} | " +
-                            "description='${item.description}' | " +
-                            "price='${item.price}' | " +
-                            "metadata=${item.metadata}"
-                )
-            }
-
         val parsedReceipt =
             toParsedReceipt(
                 normalisedReceipt
             )
 
-        android.util.Log.e(
-            "PantryPalOCRPARSED",
-            "RECEIPT | " +
-                    "store=${parsedReceipt.storeName} | " +
-                    "date=${parsedReceipt.receiptDate} | " +
-                    "total=${parsedReceipt.totalAmount} | " +
-                    "itemCount=${parsedReceipt.itemCount}"
-        )
-
-        parsedReceipt.structuredItems
-            .forEachIndexed { index, item ->
-
-                android.util.Log.e(
-                    "PantryPalOCRPARSED",
-                    "ITEM ${index + 1} | " +
-                            "name='${item.name}' | " +
-                            "quantity=${item.quantity} | " +
-                            "unit=${item.unit} | " +
-                            "unitPrice=${item.unitPrice} | " +
-                            "totalPrice=${item.totalPrice}"
-                )
-            }
-
-        val normalisedMerchandise =
-            buildNormalisedMerchandiseText(
-                pairedItems
-            )
-
-        android.util.Log.e(
-            "PantryPalOCRNORMAL",
-            "NORMALISED MERCHANDISE\n" +
-                    normalisedMerchandise
-        )
-
         return parsedReceipt
     }
-    private fun logPriceRelationships(
+    private fun parsePriceRelationships(
         lines: List<OcrLine>
     ): ParsedReceipt? {
 
@@ -1307,18 +1104,7 @@ object OcrReceiptInterpreter {
             return null
         }
 
-        /*
-         * Stage 2C1
-         *
-         * Diagnostic only.
-         *
-         * Identify lines which look like monetary values,
-         * then find nearby OCR text using the original
-         * spatial coordinates.
-         *
-         * Nothing is filtered, paired permanently,
-         * parsed, or written to the database.
-         */
+        // Identify monetary lines and nearby descriptions for spatial parsing.
 
         val priceRegex =
             Regex(
@@ -1336,11 +1122,6 @@ object OcrReceiptInterpreter {
         val relationships =
             mutableListOf<MonetaryRelationship>()
 
-        android.util.Log.e(
-            "PantryPalOCRPAIR",
-            "PRICE RELATIONSHIP DIAGNOSTIC | " +
-                    "candidates=${priceCandidates.size}"
-        )
 
         priceCandidates
             .sortedBy {
@@ -1422,66 +1203,7 @@ object OcrReceiptInterpreter {
                             }
                     )
 
-                android.util.Log.e(
-                    "PantryPalOCRPAIR",
-                    "PRICE | " +
-                            "text='${priceLine.text}' | " +
-                            "role=$role | " +
-                            "centreX=${priceLine.centreX} | " +
-                            "centreY=${priceLine.centreY}"
-                )
 
-                neighbours.forEach { result ->
-
-                    val candidate =
-                        result.first
-
-                    val verticalDelta =
-                        result.second
-
-                    val horizontalDelta =
-                        result.third
-
-                    val horizontalDirection =
-                        when {
-
-                            candidate.centreX <
-                                    priceLine.centreX ->
-                                "LEFT"
-
-                            candidate.centreX >
-                                    priceLine.centreX ->
-                                "RIGHT"
-
-                            else ->
-                                "SAME"
-                        }
-
-                    val verticalDirection =
-                        when {
-
-                            candidate.centreY <
-                                    priceLine.centreY ->
-                                "ABOVE"
-
-                            candidate.centreY >
-                                    priceLine.centreY ->
-                                "BELOW"
-
-                            else ->
-                                "SAME"
-                        }
-
-                    android.util.Log.e(
-                        "PantryPalOCRPAIR",
-                        "  NEIGHBOUR | " +
-                                "text='${candidate.text}' | " +
-                                "dY=$verticalDelta | " +
-                                "dX=$horizontalDelta | " +
-                                "$horizontalDirection | " +
-                                "$verticalDirection"
-                    )
-                }
                 relationships.add(
                     MonetaryRelationship(
                         priceLine = priceLine,
@@ -1489,7 +1211,7 @@ object OcrReceiptInterpreter {
                     )
                 )
             }
-        return logMerchandiseSequence(
+        return parseMerchandiseSequence(
             relationships = relationships,
             allLines = lines
         )
