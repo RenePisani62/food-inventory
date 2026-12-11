@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.sp
 import androidx.room.withTransaction
 import androidx.lifecycle.lifecycleScope
 import com.example.myapplication.data.AppDatabase
+import com.example.myapplication.data.inventoryExpiryCounts
 import com.example.myapplication.data.ProductEntity
 import com.example.myapplication.data.ProductLookup
 import com.journeyapps.barcodescanner.ScanContract
@@ -132,7 +133,8 @@ import com.example.myapplication.data.ColesRichOrderParser
 class MainActivity : ComponentActivity() {
 
     private var scanAction = mutableStateOf("ADD")
-    private var expirySummary = mutableStateOf(Pair(0, 0))
+    private val expirySummary: Pair<Int, Int>
+        get() = inventoryExpiryCounts(products.map { it.quantity to it.expiryDate }).let { it.expiring to it.expired }
     private var expiryInput = mutableStateOf("")
     private var editingProduct = mutableStateOf<ProductEntity?>(null)
     private var editNameInput = mutableStateOf("")
@@ -407,9 +409,6 @@ class MainActivity : ComponentActivity() {
                 "$barcode (x$amount)"
 
             refreshProducts()
-
-            expirySummary.value =
-                getExpirySummary()
 
             if (quickScanMode.value) {
 
@@ -1424,9 +1423,6 @@ class MainActivity : ComponentActivity() {
                         }
 
                         refreshProducts()
-
-                        expirySummary.value =
-                            getExpirySummary()
 
                     } catch (e: Exception) {
 
@@ -2665,9 +2661,6 @@ class MainActivity : ComponentActivity() {
 
                                 refreshProducts()
 
-                                expirySummary.value =
-                                    getExpirySummary()
-
                                 Toast.makeText(
                                     this@MainActivity,
                                     "Receipt imported.",
@@ -3090,7 +3083,6 @@ class MainActivity : ComponentActivity() {
         }
 
         lifecycleScope.launch {
-            expirySummary.value = getExpirySummary()
 
             setContent {
 
@@ -3672,7 +3664,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private data class SpendPoint(val retailer: String, val date: LocalDate, val amount: Double, val count: Int)
+    private data class SpendReceipt(val id: Long, val retailer: String, val store: String, val date: LocalDate, val amount: Double)
+    private data class SpendPoint(val retailer: String, val date: LocalDate, val amount: Double, val count: Int, val receipts: List<SpendReceipt>)
 
     @Composable
     private fun SpendingGraph(receipts: List<ReceiptEntity>, items: List<ReceiptItemEntity>, period: AnalyticsPeriod) {
@@ -3698,7 +3691,7 @@ class MainActivity : ComponentActivity() {
                 val amount = r.totalAmount ?: byId[r.id.toLong()]?.mapNotNull { it.totalPrice }?.takeIf { it.isNotEmpty() }?.sum() ?: return@mapNotNull null
                 if (!amount.isFinite()) return@mapNotNull null
                 val group = retailerGroup(r.storeName)
-                SpendPoint(group, date, amount, 1)
+                SpendReceipt(r.id.toLong(), group, r.storeName?.takeIf { it.isNotBlank() } ?: group, date, amount)
             }
         }
         val retailers = receipts.map { retailerGroup(it.storeName) }.distinct().sorted()
@@ -3718,16 +3711,21 @@ class MainActivity : ComponentActivity() {
                         else -> p.date.withDayOfMonth(1)
                     }
                     (if (retailer == "Compare retailers") p.retailer else retailer) to date
-                }.map { (key, values) -> SpendPoint(key.first, key.second, values.sumOf { it.amount }, values.size) }.sortedBy { it.date }
+                }.map { (key, values) -> SpendPoint(key.first, key.second, values.sumOf { it.amount }, values.size, values.sortedByDescending { it.date }) }.sortedBy { it.date }
         }
+        LaunchedEffect(points) { if (selected !in points) selected = null }
         val content: @Composable () -> Unit = {
             Column(Modifier.fillMaxWidth().padding(12.dp)) {
                 Text("Spending trend", style = MaterialTheme.typography.titleMedium)
                 if (expanded) {
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("Weekly", "Monthly", "Annual").forEach { option ->
-                            FilterChip(selected = grouping == option, onClick = { grouping = option; selected = null }, label = { Text(option, maxLines = 1, softWrap = false) })
+                    // Wrap controls instead of clipping at large accessibility font sizes.
+                    Column(Modifier.fillMaxWidth()) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("Weekly", "Monthly").forEach { option ->
+                                FilterChip(selected = grouping == option, onClick = { grouping = option; selected = null }, label = { Text(option) }, modifier = Modifier.weight(1f))
+                            }
                         }
+                        FilterChip(selected = grouping == "Annual", onClick = { grouping = "Annual"; selected = null }, label = { Text("Annual") }, modifier = Modifier.fillMaxWidth())
                     }
                     var menu by remember { mutableStateOf(false) }
                     Box {
@@ -3741,7 +3739,8 @@ class MainActivity : ComponentActivity() {
                 }
                 if (undatedCount > 0) Text("$undatedCount undated receipt(s) excluded from the graph. Edit their purchase dates to include them.")
                 if (points.isEmpty()) Text("No dated receipt totals for this selection.") else {
-                    val palette = listOf(MaterialTheme.colorScheme.primary, Color(0xFF1976D2), Color(0xFFB45309), Color(0xFF9333EA), Color(0xFF008577))
+                    val aggregateColor = MaterialTheme.colorScheme.primary
+                    fun seriesColor(name: String) = if (name == "All retailers") aggregateColor else RetailerThemeResolver.getTheme(name).headerColor
                     val names = points.map { it.retailer }.distinct().sorted()
                     val ink = MaterialTheme.colorScheme.onSurface
                     val first = points.minOf { it.date }
@@ -3781,7 +3780,7 @@ class MainActivity : ComponentActivity() {
                             drawContext.canvas.nativeCanvas.drawText(moneyLabel(high-step*i),0f,y+4.dp.toPx(),paint)
                         }
                         names.forEachIndexed { index,name ->
-                            val color=palette[index%palette.size]
+                            val color=seriesColor(name)
                             val series=points.filter { it.retailer==name }
                             series.zipWithNext().forEach { (a,z) ->
                                 val next=when(grouping){"Weekly"->a.date.plusWeeks(1);"Annual"->a.date.plusYears(1);else->a.date.plusMonths(1)}
@@ -3811,9 +3810,27 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if(expanded) {
-                        names.forEachIndexed { i,name -> Text("● $name", color=palette[i%palette.size]) }
-                        selected?.let { p -> Text("${p.retailer} · ${p.date.format(fmt)} · $${"%.2f".format(p.amount)} · ${p.count} receipts") }
-                        Text("Tap a point for details. Gaps indicate no recorded receipt totals.")
+                        names.forEachIndexed { i,name -> Text("● $name", color=seriesColor(name)) }
+                        val point = selected?.takeIf { it in points }
+                        if (point == null) {
+                            Text("Tap a point for details. Gaps indicate no recorded receipt totals.", modifier = Modifier.padding(bottom = 24.dp))
+                        } else {
+                            val receiptLabel = if (point.count == 1) "receipt" else "receipts"
+                            Text("${point.date.format(fmt)} · $${"%.2f".format(point.amount)} · ${point.count} $receiptLabel", fontWeight = FontWeight.Bold)
+                            point.receipts.groupBy { it.retailer }.entries.sortedByDescending { entry -> entry.value.sumOf { it.amount } }.forEach { (name, records) ->
+                                val theme = RetailerThemeResolver.getTheme(name)
+                                Surface(color = theme.accentColor, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                    Column(Modifier.padding(12.dp)) {
+                                        Text(name, color = theme.headerColor, fontWeight = FontWeight.Bold)
+                                        Text("$${"%.2f".format(records.sumOf { it.amount })}", color = Color(0xFF202020))
+                                        records.forEach { record ->
+                                            Text("${record.date.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH))} · ${record.store} · $${"%.2f".format(record.amount)}", color = Color(0xFF202020))
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(24.dp))
+                        }
                     }
                 }
                 if(!expanded) OutlinedButton(onClick={ expanded=true }) { Text("Enlarge graph") }
@@ -4296,8 +4313,7 @@ class MainActivity : ComponentActivity() {
                         shape =
                             RoundedCornerShape(16.dp),
                         color =
-                            MaterialTheme.colorScheme
-                                .surfaceVariant
+                            RetailerThemeResolver.getTheme(retailer.first).accentColor
                     ) {
 
                         Row(
@@ -4316,6 +4332,7 @@ class MainActivity : ComponentActivity() {
                                         .bodyLarge,
                                 fontWeight =
                                     FontWeight.SemiBold,
+                                color = RetailerThemeResolver.getTheme(retailer.first).headerColor,
                                 modifier =
                                     Modifier.weight(1f)
                             )
@@ -4329,8 +4346,7 @@ class MainActivity : ComponentActivity() {
                                 fontWeight =
                                     FontWeight.Bold,
                                 color =
-                                    MaterialTheme.colorScheme
-                                        .primary
+                                    RetailerThemeResolver.getTheme(retailer.first).headerColor
                             )
                         }
                     }
@@ -5092,38 +5108,14 @@ class MainActivity : ComponentActivity() {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
-                        if (expirySummary.value.first > 0 ||
-                            expirySummary.value.second > 0
-                        ) {
-
-                            Spacer(modifier = Modifier.height(2.dp))
-
-                            Text(
-                                text = buildString {
-
-                                    if (expirySummary.value.first > 0) {
-                                        append(
-                                            "${expirySummary.value.first} expiring soon"
-                                        )
-                                    }
-
-                                    if (
-                                        expirySummary.value.first > 0 &&
-                                        expirySummary.value.second > 0
-                                    ) {
-                                        append("  •  ")
-                                    }
-
-                                    if (expirySummary.value.second > 0) {
-                                        append(
-                                            "${expirySummary.value.second} expired"
-                                        )
-                                    }
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error
-                            )
+                        val counts = inventoryExpiryCounts(products.map { it.quantity to it.expiryDate })
+                        Text("${counts.fresh} fresh • ${counts.expiring} expiring soon • ${counts.expired} expired",
+                            style = MaterialTheme.typography.bodySmall)
+                        if (counts.undated > 0) {
+                            Text("${counts.undated} without a valid expiry date (included in fresh/available)",
+                                style = MaterialTheme.typography.bodySmall)
                         }
+
                     }
 
                     Text(
@@ -5445,7 +5437,6 @@ class MainActivity : ComponentActivity() {
                                         }
 
                                         refreshProducts()
-                                        expirySummary.value = getExpirySummary()
 
                                         pendingUnknownBarcode.value = null
                                         pendingUnknownNameInput.value = ""
@@ -5475,7 +5466,7 @@ class MainActivity : ComponentActivity() {
             }
             if (quickAddExpanded) {
 
-                val (soon, expired) = expirySummary.value
+                val (soon, expired) = expirySummary
 
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -5741,10 +5732,10 @@ class MainActivity : ComponentActivity() {
             // Bulk-clear expired stock only; retain product records and shopping history.
             OutlinedButton(
                 onClick = { showDeleteExpiredConfirm.value = true },
-                enabled = expirySummary.value.second > 0,
+                enabled = expirySummary.second > 0,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("🗑️  Remove All Expired Stock (${expirySummary.value.second})")
+                Text("🗑️  Remove All Expired Stock (${expirySummary.second})")
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -5788,7 +5779,7 @@ class MainActivity : ComponentActivity() {
                     onDismissRequest = { showDeleteExpiredConfirm.value = false },
                     title = { Text("Remove all expired stock?") },
                     text = {
-                        Text("${expirySummary.value.second} expired inventory units will be marked out of stock. " +
+                        Text("${expirySummary.second} expired inventory units will be marked out of stock. " +
                             "Other inventory and receipt history will be retained. " +
                             "Shopping-list items will be refreshed.")
                     },
@@ -5800,7 +5791,7 @@ class MainActivity : ComponentActivity() {
                                     LocalDate.now().toString()
                                 )
                                 refreshProducts()
-                                expirySummary.value = getExpirySummary()
+
                                 refreshShoppingList()
                                 Toast.makeText(
                                     this@MainActivity,
@@ -5855,9 +5846,6 @@ class MainActivity : ComponentActivity() {
                                     }
 
                                     refreshProducts()
-
-                                    expirySummary.value =
-                                        getExpirySummary()
 
                                     shoppingListItems.value =
                                         mutableListOf()
@@ -5943,7 +5931,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                     refreshProducts()
-                                    expirySummary.value = getExpirySummary()
+
                                     Toast.makeText(
                                         this@MainActivity,
                                         "Recovered $distinctProducts products and $totalUnits receipt-linked units.",
@@ -6022,16 +6010,19 @@ class MainActivity : ComponentActivity() {
     private fun InventoryThumbnail(product: ProductEntity) {
         // PP-157 pilot: verified local catalogue images take priority over remote lookup.
         // Name matching is deliberately strict; unrelated variants keep their existing image.
-        val bitmap by produceState<Bitmap?>(initialValue = null, key1 = product.itemName, key2 = product.barcode) {
-            value = withContext(Dispatchers.IO) {
+        val thumbnail by produceState<Pair<Bitmap?, String>>(initialValue = null to "", key1 = product.itemName, key2 = product.barcode) {
+            val local = withContext(Dispatchers.IO) {
                 PantryPalPhotoCatalogue.imageFor(applicationContext, product.itemName)
-            } ?: if (PantryPalPhotoCatalogue.isAmbiguousTimTam(product.itemName)) {
+            }
+            value = if (local != null) local to "PantryPal photographic catalogue" else if (PantryPalPhotoCatalogue.isAmbiguousTimTam(product.itemName)) {
                 // Avoid an unrelated barcode image for an unverified Tim Tam variety.
-                null
+                null to ""
             } else {
-                loadProductThumbnail(product.barcode)
+                loadProductThumbnail(product.barcode) to "Open Food Facts"
             }
         }
+        val bitmap = thumbnail.first
+        Column(modifier = Modifier.width(86.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Surface(
             modifier = Modifier.size(86.dp),
             shape = RoundedCornerShape(12.dp),
@@ -6041,7 +6032,7 @@ class MainActivity : ComponentActivity() {
             if (bitmap != null) {
                 Image(
                     bitmap = bitmap!!.asImageBitmap(),
-                    contentDescription = "Product image for ${product.itemName}",
+                    contentDescription = "Product image for ${product.itemName}. Source: ${thumbnail.second}",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize().padding(4.dp)
                 )
@@ -6054,6 +6045,16 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+        Text(
+            text = when {
+                bitmap == null -> "Illustration"
+                thumbnail.second == "Open Food Facts" -> "Open Food Facts"
+                else -> "Catalogue photo"
+            },
+            style = MaterialTheme.typography.labelSmall,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+        )
         }
     }
 
@@ -6442,7 +6443,7 @@ class MainActivity : ComponentActivity() {
                             }
                             inventoryCategoryRefresh.longValue++
                             refreshProducts()
-                            expirySummary.value = getExpirySummary()
+
                             editingProduct.value = null
                             currentScreen.value = "INVENTORY"
                             Toast.makeText(this@MainActivity, "Product saved", Toast.LENGTH_SHORT).show()
@@ -7158,7 +7159,7 @@ class MainActivity : ComponentActivity() {
                                         .getItemsForReceipt(receipt.id.toLong()).filter { isMerchandise(it.productName) }
                                     refreshReceipts()
                                     refreshProducts()
-                                    expirySummary.value = getExpirySummary()
+
                                 })
                         }
                         ReceiptCard(
@@ -7193,7 +7194,7 @@ class MainActivity : ComponentActivity() {
 
                                     deleteReceiptsWithInventory(listOf(receipt.id))
                                     refreshProducts()
-                                    expirySummary.value = getExpirySummary()
+
                                     refreshReceipts()
                                 }
                             },
@@ -7266,7 +7267,7 @@ class MainActivity : ComponentActivity() {
 
                                     deleteReceiptsWithInventory(database.receiptDao().getAllReceipts().map { it.id })
                                     refreshProducts()
-                                    expirySummary.value = getExpirySummary()
+
                                     refreshReceipts()
 
                                     showClearReceiptsDialog.value = false
@@ -7386,7 +7387,6 @@ class MainActivity : ComponentActivity() {
 
                                 deleteReceiptsWithInventory(selectedReceiptIds.value)
                                 refreshProducts()
-                                expirySummary.value = getExpirySummary()
 
                                 selectedReceiptIds.value = emptySet()
 
@@ -7598,7 +7598,7 @@ class MainActivity : ComponentActivity() {
                             lifecycleScope.launch {
                                 deleteReceiptsWithInventory(listOf(receipt.id))
                                 refreshProducts()
-                                expirySummary.value = getExpirySummary()
+
                                 archiveSelectedIds = archiveSelectedIds - receipt.id
                                 refreshReceipts()
                             }
@@ -7631,7 +7631,7 @@ class MainActivity : ComponentActivity() {
                         lifecycleScope.launch {
                             deleteReceiptsWithInventory(archiveSelectedIds)
                             refreshProducts()
-                            expirySummary.value = getExpirySummary()
+
                             archiveSelectedIds = emptySet()
                             archiveSelectionMode = false
                             showArchiveDeleteConfirm = false
@@ -8274,48 +8274,7 @@ class MainActivity : ComponentActivity() {
         val dao =
             database.productDao()
 
-        val product =
-            dao.getProductByName(productName)
-
-        if (product != null) {
-
-            dao.updateLocationById(
-                product.id,
-                location
-            )
-
-            // Recalculate PantryPal's estimated expiry when
-            // the storage location is corrected during receipt review.
-            //
-            // Receipt imports currently generate estimated expiry dates,
-            // so storage location should influence that estimate.
-
-            if (purchaseDate != null) {
-
-                val knowledge =
-                    ProductKnowledgeResolver.resolve(productName)
-
-                val shelfLifeDays =
-                    when (location) {
-
-                        "Freezer" -> 365
-
-                        else ->
-                            knowledge.suggestedShelfLifeDays
-                    }
-
-                val correctedExpiry =
-                    purchaseDate
-                        .plusDays(shelfLifeDays.toLong())
-                        .toString()
-
-                dao.updateExpiryDateById(
-                    product.id,
-                    correctedExpiry
-                )
-            }
-        }
-
+        // Receipt review sets the preference for future stock, not existing batches.
         val productKey =
             ProductPreferenceKeyResolver.resolve(productName)
 
@@ -8626,24 +8585,11 @@ class MainActivity : ComponentActivity() {
                     )
                     .toString()
 
-        val existing =
-            if (purchaseDate != null) {
-                dao.getAllProductsAlphabetical().firstOrNull {
-                    it.itemName.equals(productName, ignoreCase = true) &&
-                        it.barcode == barcode && it.location == resolvedLocation &&
-                        it.expiryDate == resolvedExpiry && it.quantity > 0
-                }
-            } else if (barcode.isNotBlank()) {
-
-                dao.getProductByBarcodeAndExpiry(
-                    barcode,
-                    resolvedExpiry
-                )
-
-            } else {
-
-                dao.getProductByName(productName)
-            }
+        val existing = dao.getAllProductsAlphabetical().firstOrNull {
+            it.itemName.equals(productName, ignoreCase = true) &&
+                it.barcode == barcode && it.location == resolvedLocation &&
+                it.expiryDate == resolvedExpiry && it.quantity > 0
+        }
 
 
         return if (existing != null) {
@@ -8710,8 +8656,11 @@ class MainActivity : ComponentActivity() {
     }
             private fun refreshProducts() {
         lifecycleScope.launch {
-            products.clear()
-            products.addAll(database.productDao().getAllProductsAlphabetical())
+            val snapshot = database.productDao().getAllProductsAlphabetical()
+            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                products.clear()
+                products.addAll(snapshot)
+            }
         }
     }
     private fun expiryStatus(expiryDate: String?): String {
@@ -9015,36 +8964,6 @@ class MainActivity : ComponentActivity() {
         }
 
         return results.sorted()
-    }
-    private suspend fun getExpirySummary(): Pair<Int, Int> {
-        val items = database.productDao().getAllProductsAlphabetical()
-
-        var expiringSoon = 0
-        var expired = 0
-
-        val today = java.time.LocalDate.now()
-
-        items.forEach { item ->
-            // Depleted products are retained for history/shopping, not expiry warnings.
-            if (item.quantity <= 0) return@forEach
-            val date = item.expiryDate?.trim()
-
-            if (!date.isNullOrBlank()) {
-                try {
-                    val expiry = java.time.LocalDate.parse(date)
-                    val days = java.time.temporal.ChronoUnit.DAYS.between(today, expiry)
-
-                    when {
-                        days < 0 -> expired += item.quantity
-                        days <= 7 -> expiringSoon += item.quantity
-                    }
-                } catch (_: Exception) {
-                    // ignore invalid
-                }
-            }
-        }
-
-        return Pair(expiringSoon, expired)
     }
     private fun showExpiryDatePicker() {
         val calendar = Calendar.getInstance()

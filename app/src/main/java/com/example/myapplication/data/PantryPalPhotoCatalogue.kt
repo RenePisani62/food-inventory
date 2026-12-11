@@ -57,17 +57,36 @@ object PantryPalPhotoCatalogue {
         )),
         Entry("peckish_golden_honey_soy.webp", listOf(
             "Peckish Golden Honey & Soy Rice Crackers", "Peckish Golden Honey and Soy"
-        ))
+        )),
+        Entry("youfoodz_butter_chicken.webp", listOf("Youfoodz Butter Chicken", "Youfoodz Butter Chkn")),
+        Entry("air_fry_poached_atlantic_salmon_fillet.webp", listOf("Air Fry Poached Atlantic Salmon Fillet")),
+        Entry("youfoodz_hickory_bbq_chicken.webp", listOf("Youfoodz Hickory BBQ Chicken", "Youfoodz Hickory BBQ Chkn")),
+        Entry("youfoodz_chipotle_chicken_bites.webp", listOf("Youfoodz Chipotle Chicken Bites", "Youfoodz Chipotle Chkn Bites")),
+        Entry("chris_dill_pickle_dip.webp", listOf("Chris Dill Pickle Dip", "Chris Dill Pickle Dip and Spread")),
+        Entry("bundaberg_tropical_mango.webp", listOf("Bundaberg Tropical Mango", "Bundaberg Tropical Mango Sparkling Drink")),
+        Entry("bundaberg_guava.webp", listOf("Bundaberg Guava", "Bundaberg Guava Sparkling Drink")),
+        Entry("tim_tam_dark.webp", listOf("Tim Tam Dark", "Arnotts Tim Tam Dark")),
+        Entry("tim_tam_original.webp", listOf("Tim Tam Original", "Arnotts Tim Tam Original")),
+        Entry("coles_perform_beef_lasagne.webp", listOf("Coles Perform Beef Lasagne", "Coles Perform Beef Lasagne 450g", "Coles Perform Beef Lasagna")),
+        Entry("youfoodz_marry_me_chicken_pasta.webp", listOf("Youfoodz Marry Me Chicken Pasta", "Youfoodz Marry Me Chkn Pasta", "Youfoodz Fueld Marry Me Chicken Pasta")),
+        Entry("carmans_super_berry_muesli.webp", listOf("Carmans Super Berry Cranberry Blueberry Toasted Muesli", "Carmans Toasted Muesli Super Berry Cranberry & Blueberry", "Carmans Super Berry Muesli")),
+        Entry("coles_perform_beef_massaman_rice.webp", listOf("Coles Perform Beef Massaman & Rice", "Coles Perform Beef Massaman Rice", "Coles Perform Beef Massaman & Rice 435g")),
+        Entry("easy_eats_cajun_chicken_macaroni_cheese.webp", listOf("Easy Eats Cajun Chicken & Macaroni Cheese", "Easy Eats Cajun Chicken Mac Cheese")),
+        Entry("easy_eats_teriyaki_chicken_stir_fry.webp", listOf("Easy Eats Teriyaki Chicken Stir Fry", "Easy Eats Teriyaki Chicken Stir Fry with Hokkien Noodles")),
+        Entry("energise_lemon_pepper_chicken.webp", listOf("Energise High Protein Lemon Pepper Chicken", "Energise Lemon Pepper Chicken", "Energise Lemon Pepper Chicken 435g")),
+        Entry("food_for_now_tiramisu.webp", listOf("Food For Now Tiramisu", "Food For Now Tiramisu 500g")),
+        Entry("peckish_caramelised_onion_balsamic.webp", listOf("Peckish Fancies Caramelised Onion & Balsamic Vinegar", "Peckish Caramelised Onion Balsamic Vinegar", "Peckish Caramelised Onion & Balsamic Vinegar Rice Crackers"))
     )
 
     /** Normalise case, punctuation and grams; do not infer a variety from generic descriptions. */
     private fun normalise(value: String): String = value.lowercase(Locale.ROOT)
         .replace(Regex("([a-z])([0-9])"), "$1 $2")
         .replace(Regex("([0-9])([a-z])"), "$1 $2")
+        .replace("&", " and ")
         .replace(Regex("[^a-z0-9]+"), " ")
         .trim()
         .split(Regex("\\s+"))
-        .filter { it.isNotBlank() }
+        .filter { it.isNotBlank() && it != "and" }
         .joinToString(" ") { token ->
             when (token) {
                 "grams", "gram", "g" -> "g"
@@ -90,13 +109,16 @@ object PantryPalPhotoCatalogue {
         }
     }
 
-    fun imageFor(context: Context, productName: String): Bitmap? {
+    fun assetFor(productName: String): String? {
         val key = normalise(productName)
-        val match = entries.firstOrNull { entry ->
-            entry.aliases.any { normalise(it) == key }
-        } ?: return null
+        return entries.filter { entry -> entry.aliases.any { normalise(it) == key } }
+            .singleOrNull()?.asset
+    }
+
+    fun imageFor(context: Context, productName: String): Bitmap? {
+        val asset = assetFor(productName) ?: return null
         return try {
-            context.assets.open("pp_catalogue/${match.asset}").use { BitmapFactory.decodeStream(it) }
+            context.assets.open("pp_catalogue/$asset").use { BitmapFactory.decodeStream(it) }
         } catch (_: Exception) { null }
     }
 }
